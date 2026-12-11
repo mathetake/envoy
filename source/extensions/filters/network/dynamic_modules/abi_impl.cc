@@ -7,6 +7,7 @@
 #include "envoy/registry/registry.h"
 #include "envoy/router/string_accessor.h"
 
+#include "source/common/common/thread.h"
 #include "source/common/common/utility.h"
 #include "source/common/http/message_impl.h"
 #include "source/common/network/socket_option_impl.h"
@@ -345,6 +346,13 @@ void envoy_dynamic_module_callback_network_filter_close(
     envoy_dynamic_module_type_network_connection_close_type close_type) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
   filter->connection().close(toEnvoyCloseType(close_type), "dynamic_module_close");
+}
+
+void envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t timeout_milliseconds) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  filter->connection().setDelayedCloseTimeout(std::chrono::milliseconds(timeout_milliseconds));
 }
 
 uint64_t envoy_dynamic_module_callback_network_filter_get_connection_id(
@@ -1692,6 +1700,18 @@ envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(
   }
   return filter_config->load_shed_point_provider_->getLoadShedPoint(
       absl::string_view(name.ptr, name.length));
+}
+
+envoy_dynamic_module_type_http_filter_host_envoy_ptr
+envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr) {
+  if (!Envoy::Thread::MainThread::isMainOrTestThread()) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_network_filter_config_register_http_filter_host "
+                 "must be called on the main thread");
+    return nullptr;
+  }
+  auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  return &filter_config->httpFilterHost();
 }
 
 // -----------------------------------------------------------------------------

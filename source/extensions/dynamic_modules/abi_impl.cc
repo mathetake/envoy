@@ -13,6 +13,7 @@
 #include "source/common/common/assert.h"
 #include "source/common/common/logger.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
+#include "source/extensions/dynamic_modules/dynamic_modules.h"
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/synchronization/mutex.h"
@@ -135,6 +136,58 @@ bool envoy_dynamic_module_callback_is_validation_mode() {
     return false;
   }
   return context->options().mode() == Server::Mode::Validate;
+}
+
+// ---------------------- Module loading callbacks ---------------------------
+
+envoy_dynamic_module_type_dynamic_module_envoy_ptr
+envoy_dynamic_module_callback_dynamic_module_load(envoy_dynamic_module_type_module_buffer name,
+                                                  bool do_not_close, bool load_globally) {
+  using namespace Envoy;
+  if (!Thread::MainThread::isMainOrTestThread()) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_dynamic_module_load must be called on the main "
+                 "thread");
+    return nullptr;
+  }
+  if (name.ptr == nullptr || name.length == 0) {
+    return nullptr;
+  }
+  const absl::string_view module_name(name.ptr, name.length);
+  auto* context = Server::Configuration::ServerFactoryContextInstance::getExisting();
+  auto module = Extensions::DynamicModules::newDynamicModuleByName(
+      module_name, do_not_close, load_globally,
+      makeOptRefFromPtr<Server::Configuration::CommonFactoryContext>(context), module_name);
+  if (!module.ok()) {
+    ENVOY_LOG_TO_LOGGER(Logger::Registry::getLog(Logger::Id::dynamic_modules), error,
+                        "failed to load dynamic module {} for a module: {}", module_name,
+                        module.status().message());
+    return nullptr;
+  }
+  return module->release();
+}
+
+void* envoy_dynamic_module_callback_dynamic_module_get_symbol(
+    envoy_dynamic_module_type_dynamic_module_envoy_ptr module,
+    envoy_dynamic_module_type_module_buffer symbol) {
+  if (module == nullptr || symbol.ptr == nullptr || symbol.length == 0) {
+    return nullptr;
+  }
+  // getFunctionPointer is the public lookup. The function type is irrelevant to the caller, which
+  // casts the address to the type it expects.
+  auto address = static_cast<const Envoy::Extensions::DynamicModules::DynamicModule*>(module)
+                     ->getFunctionPointer<void (*)()>(absl::string_view(symbol.ptr, symbol.length));
+  return address.ok() ? reinterpret_cast<void*>(*address) : nullptr;
+}
+
+void envoy_dynamic_module_callback_dynamic_module_release(
+    envoy_dynamic_module_type_dynamic_module_envoy_ptr module) {
+  using namespace Envoy;
+  if (!Thread::MainThread::isMainOrTestThread()) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_dynamic_module_release must be called on the main "
+                 "thread");
+    return;
+  }
+  delete static_cast<Extensions::DynamicModules::DynamicModule*>(module);
 }
 
 // ---------------------- Runtime callbacks --------------------------------
@@ -1284,6 +1337,9 @@ WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_close,
                envoy_dynamic_module_type_network_filter_envoy_ptr,
                envoy_dynamic_module_type_network_connection_close_type)
 
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout,
+               envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
 WEAK_STUB(uint64_t, envoy_dynamic_module_callback_network_filter_get_connection_id, 0,
           envoy_dynamic_module_type_network_filter_envoy_ptr)
 
@@ -1594,6 +1650,10 @@ WEAK_STUB(envoy_dynamic_module_type_load_shed_point_envoy_ptr,
           envoy_dynamic_module_callback_network_filter_config_get_load_shed_point, nullptr,
           envoy_dynamic_module_type_network_filter_config_envoy_ptr,
           envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(envoy_dynamic_module_type_http_filter_host_envoy_ptr,
+          envoy_dynamic_module_callback_network_filter_config_register_http_filter_host, nullptr,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr)
 
 WEAK_STUB(uint32_t, envoy_dynamic_module_callback_network_filter_get_worker_index, 0,
           envoy_dynamic_module_type_network_filter_envoy_ptr)

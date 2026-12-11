@@ -97,6 +97,16 @@ pub trait EnvoyNetworkFilterConfig {
   /// of the filter bypasses the overload manager. Filters of a filter chain that FCDS delivers do
   /// not see the bypass and get the load shed point.
   fn get_load_shed_point(&self, name: &str) -> Option<Box<dyn EnvoyLoadShedPoint>>;
+
+  /// Registers the module as the host of the HTTP filters of other modules in its network filters,
+  /// and returns the host to put in each [`abi::envoy_dynamic_module_type_hosted_http_handle`]. See
+  /// "Hosted HTTP filters" in abi.h. This must be called on the main thread, for example in the
+  /// [`NewNetworkFilterConfigFunction`]. Calling it again returns the same host.
+  fn register_http_filter_host(
+    &mut self,
+  ) -> abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr {
+    std::ptr::null()
+  }
 }
 
 /// The trait that represents the configuration for an Envoy network filter configuration.
@@ -269,6 +279,12 @@ pub trait EnvoyNetworkFilter {
 
   /// Close the connection.
   fn close(&mut self, close_type: abi::envoy_dynamic_module_type_network_connection_close_type);
+
+  /// Set how long a close with
+  /// [`abi::envoy_dynamic_module_type_network_connection_close_type::FlushWriteAndDelay`] waits,
+  /// after the pending data is written, for the peer to close the connection first. Zero, the
+  /// default, makes it the same as `FlushWrite`.
+  fn set_delayed_close_timeout(&mut self, timeout: std::time::Duration);
 
   /// Get the unique connection ID.
   fn get_connection_id(&self) -> u64;
@@ -1056,6 +1072,14 @@ impl EnvoyNetworkFilterConfig for EnvoyNetworkFilterConfigImpl {
       )
     })
   }
+
+  fn register_http_filter_host(
+    &mut self,
+  ) -> abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(self.raw)
+    }
+  }
 }
 
 /// The implementation of [`EnvoyNetworkFilter`] for the Envoy network filter.
@@ -1184,6 +1208,13 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
   fn close(&mut self, close_type: abi::envoy_dynamic_module_type_network_connection_close_type) {
     unsafe {
       abi::envoy_dynamic_module_callback_network_filter_close(self.raw, close_type);
+    }
+  }
+
+  fn set_delayed_close_timeout(&mut self, timeout: std::time::Duration) {
+    let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(self.raw, millis);
     }
   }
 

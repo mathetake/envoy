@@ -29,6 +29,13 @@ void DynamicModuleNetworkFilterConfig::onScheduled(uint64_t event_id) {
   }
 }
 
+const HostedHttpFilterHost& DynamicModuleNetworkFilterConfig::httpFilterHost() {
+  if (http_filter_host_ == nullptr) {
+    http_filter_host_ = std::make_unique<HostedHttpFilterHost>(*dynamic_module_);
+  }
+  return *http_filter_host_;
+}
+
 DynamicModuleNetworkFilterConfig::~DynamicModuleNetworkFilterConfig() {
   // Stop the schedulers before the destroy hook, which may join a module thread that is committing
   // an event.

@@ -3,8 +3,10 @@
 #include "source/common/common/logger.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
 
+#include "test/extensions/dynamic_modules/util.h"
 #include "test/mocks/server/overload_manager.h"
 #include "test/mocks/server/server_factory_context.h"
+#include "test/test_common/logging.h"
 #include "test/test_common/utility.h"
 
 #include "gtest/gtest.h"
@@ -15,6 +17,68 @@ namespace Envoy {
 namespace Extensions {
 namespace DynamicModules {
 namespace {
+
+// =============================================================================
+// Module Loading Tests
+// =============================================================================
+
+TEST(CommonAbiImplTest, DynamicModuleLoadGetSymbolAndRelease) {
+  DynamicModulesTestEnvironment::setModulesSearchPath();
+  const std::string name = "no_op";
+  auto module =
+      envoy_dynamic_module_callback_dynamic_module_load({name.data(), name.size()}, false, false);
+  ASSERT_NE(module, nullptr);
+
+  const std::string symbol = "envoy_dynamic_module_on_program_init";
+  EXPECT_NE(envoy_dynamic_module_callback_dynamic_module_get_symbol(module,
+                                                                    {symbol.data(), symbol.size()}),
+            nullptr);
+  const std::string missing = "envoy_dynamic_module_on_does_not_exist";
+  EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_get_symbol(
+                module, {missing.data(), missing.size()}),
+            nullptr);
+  EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_get_symbol(module, {nullptr, 0}), nullptr);
+  EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_get_symbol(nullptr,
+                                                                    {symbol.data(), symbol.size()}),
+            nullptr);
+  envoy_dynamic_module_callback_dynamic_module_release(module);
+}
+
+TEST(CommonAbiImplTest, DynamicModuleLoadFailures) {
+  DynamicModulesTestEnvironment::setModulesSearchPath();
+  EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_load({nullptr, 0}, false, false), nullptr);
+  const std::string name = "does_not_exist";
+  EXPECT_LOG_CONTAINS("error", "failed to load dynamic module does_not_exist for a module",
+                      EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_load(
+                                    {name.data(), name.size()}, false, false),
+                                nullptr));
+}
+
+TEST(CommonAbiImplTest, DynamicModuleLoadAndReleaseOffMainThread) {
+  DynamicModulesTestEnvironment::setModulesSearchPath();
+  const std::string name = "no_op";
+  EXPECT_ENVOY_BUG(
+      {
+        std::thread t([&name] {
+          EXPECT_EQ(envoy_dynamic_module_callback_dynamic_module_load({name.data(), name.size()},
+                                                                      false, false),
+                    nullptr);
+        });
+        t.join();
+      },
+      "envoy_dynamic_module_callback_dynamic_module_load must be called on the main thread");
+
+  auto module =
+      envoy_dynamic_module_callback_dynamic_module_load({name.data(), name.size()}, false, false);
+  ASSERT_NE(module, nullptr);
+  EXPECT_ENVOY_BUG(
+      {
+        std::thread t([module] { envoy_dynamic_module_callback_dynamic_module_release(module); });
+        t.join();
+      },
+      "envoy_dynamic_module_callback_dynamic_module_release must be called on the main thread");
+  envoy_dynamic_module_callback_dynamic_module_release(module);
+}
 
 // =============================================================================
 // Validation Mode Tests
@@ -1216,6 +1280,8 @@ WEAK_STUB(NetworkFilterContinueReading,
 WEAK_STUB(NetworkFilterClose,
           envoy_dynamic_module_callback_network_filter_close(
               nullptr, envoy_dynamic_module_type_network_connection_close_type_FlushWrite))
+WEAK_STUB(NetworkFilterSetDelayedCloseTimeout,
+          envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(nullptr, 0))
 WEAK_STUB(NetworkFilterDisableClose,
           envoy_dynamic_module_callback_network_filter_disable_close(nullptr, false))
 WEAK_STUB(NetworkFilterCloseWithDetails,
@@ -1244,6 +1310,8 @@ WEAK_STUB(NetworkFilterConfigSchedulerCommit,
 WEAK_STUB(NetworkFilterConfigGetLoadShedPoint,
           envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(nullptr,
                                                                                   {nullptr, 0}))
+WEAK_STUB(NetworkFilterConfigRegisterHttpFilterHost,
+          envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(nullptr))
 WEAK_STUB(NetworkSetSocketOptionInt,
           envoy_dynamic_module_callback_network_set_socket_option_int(
               nullptr, 0, 0, envoy_dynamic_module_type_socket_option_state_Prebind, 0))

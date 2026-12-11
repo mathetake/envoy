@@ -831,6 +831,14 @@ pub enum envoy_dynamic_module_type_upstream_timing_event {
  hook of the configuration or on threads of its own, since Envoy can destroy the overload manager
  before the configuration when it shuts down.*/
 pub type envoy_dynamic_module_type_load_shed_point_envoy_ptr = *mut ::std::os::raw::c_void;
+/** envoy_dynamic_module_type_dynamic_module_envoy_ptr is a raw pointer to a DynamicModule in Envoy,
+ which is another module that a module loaded with
+ envoy_dynamic_module_callback_dynamic_module_load.
+
+ OWNERSHIP: The allocation is done by Envoy but the module is responsible for managing the
+ lifetime of the pointer. It must be released with
+ envoy_dynamic_module_callback_dynamic_module_release.*/
+pub type envoy_dynamic_module_type_dynamic_module_envoy_ptr = *mut ::std::os::raw::c_void;
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
     /** envoy_dynamic_module_on_program_init is called by the main thread exactly when the module is
@@ -928,6 +936,58 @@ unsafe extern "C" {
 
  @return true if the server is in validation mode, false otherwise.*/
     pub fn envoy_dynamic_module_callback_is_validation_mode() -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_dynamic_module_load is called by the module to load another module
+ by name, the same way Envoy loads the module of an extension whose configuration names it. The
+ module is looked up as lib<name>.so under the directory in the ENVOY_DYNAMIC_MODULES_SEARCH_PATH
+ environment variable, or as a module statically linked into Envoy. The first load of a module
+ calls its envoy_dynamic_module_on_program_init, and later loads, by Envoy or by modules, share
+ that initialization. This is useful for a module that hosts the HTTP filters of other modules.
+ See "Hosted HTTP filters".
+
+ NOTE: This function must be called on the main thread.
+
+ @param name is the name of the module to load.
+ @param do_not_close is the same as ``do_not_close`` of DynamicModuleConfig.
+ @param load_globally is the same as ``load_globally`` of DynamicModuleConfig.
+ @return the loaded module, or nullptr if the module cannot be loaded or its
+ envoy_dynamic_module_on_program_init fails. The reason is logged.*/
+    pub fn envoy_dynamic_module_callback_dynamic_module_load(
+        name: envoy_dynamic_module_type_module_buffer,
+        do_not_close: bool,
+        load_globally: bool,
+    ) -> envoy_dynamic_module_type_dynamic_module_envoy_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_dynamic_module_get_symbol is called by the module to look up a
+ symbol, such as an event hook, in a module loaded with
+ envoy_dynamic_module_callback_dynamic_module_load. For a statically linked module, the module
+ name prefix of its symbols is added.
+
+ @param module is the module returned by envoy_dynamic_module_callback_dynamic_module_load.
+ @param symbol is the name of the symbol.
+ @return the address of the symbol, or nullptr if the module does not have it. The address
+ stays valid until the module is released.*/
+    pub fn envoy_dynamic_module_callback_dynamic_module_get_symbol(
+        module: envoy_dynamic_module_type_dynamic_module_envoy_ptr,
+        symbol: envoy_dynamic_module_type_module_buffer,
+    ) -> *mut ::std::os::raw::c_void;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_dynamic_module_release is called by the module to release a module
+ loaded with envoy_dynamic_module_callback_dynamic_module_load. The module is unloaded once no
+ extension uses it, unless it was loaded with do_not_close.
+
+ NOTE: This function must be called on the main thread.
+
+ @param module is the module returned by envoy_dynamic_module_callback_dynamic_module_load.*/
+    pub fn envoy_dynamic_module_callback_dynamic_module_release(
+        module: envoy_dynamic_module_type_dynamic_module_envoy_ptr,
+    );
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
@@ -1272,6 +1332,40 @@ pub enum envoy_dynamic_module_type_http_filter_stream_reset_reason {
     LocalReset = 0,
     LocalRefusedStreamReset = 1,
 }
+/** envoy_dynamic_module_type_http_filter_host_envoy_ptr is an opaque pointer that identifies the
+ callback implementations of a host module. See "Hosted HTTP filters" above.
+
+ OWNERSHIP: Envoy owns the pointer. It stays valid until the object it was obtained from, such as
+ the network filter configuration, is destroyed.*/
+pub type envoy_dynamic_module_type_http_filter_host_envoy_ptr = *const ::std::os::raw::c_void;
+/** envoy_dynamic_module_type_hosted_http_handle is created by a host module for each object that
+ it gives to a hosted module in place of an Envoy pointer. See "Hosted HTTP filters" above.
+
+ OWNERSHIP: The host module owns the handle. It must be at least 2-byte aligned and stay valid
+ as long as the hosted module may use the pointer to it.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct envoy_dynamic_module_type_hosted_http_handle {
+    pub host: envoy_dynamic_module_type_http_filter_host_envoy_ptr,
+    pub host_obj: *mut ::std::os::raw::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of envoy_dynamic_module_type_hosted_http_handle",
+    ][::std::mem::size_of::<envoy_dynamic_module_type_hosted_http_handle>() - 16usize];
+    [
+        "Alignment of envoy_dynamic_module_type_hosted_http_handle",
+    ][::std::mem::align_of::<envoy_dynamic_module_type_hosted_http_handle>() - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_hosted_http_handle::host",
+    ][::std::mem::offset_of!(envoy_dynamic_module_type_hosted_http_handle, host)
+        - 0usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_hosted_http_handle::host_obj",
+    ][::std::mem::offset_of!(envoy_dynamic_module_type_hosted_http_handle, host_obj)
+        - 8usize];
+};
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
     /** envoy_dynamic_module_on_http_filter_config_new is called by the main thread when the http
@@ -5207,6 +5301,20 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout is called by the module to
+ set how long a close with FlushWriteAndDelay waits, after the pending data is written, for the
+ peer to close the connection first. This is what the HTTP connection manager sets from its
+ delayed_close_timeout. Zero, the default, makes FlushWriteAndDelay the same as FlushWrite.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param timeout_milliseconds is the delayed close timeout in milliseconds.*/
+    pub fn envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        timeout_milliseconds: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_get_connection_id is called by the module to get
  the unique connection ID.
 
@@ -6438,6 +6546,22 @@ unsafe extern "C" {
         filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
         name: envoy_dynamic_module_type_module_buffer,
     ) -> envoy_dynamic_module_type_load_shed_point_envoy_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_register_http_filter_host is called by the
+ module to host the HTTP filters of other modules in its network filters. Envoy resolves the
+ module's envoy_dynamic_module_on_hosted_* callback implementations once, and returns the host
+ to put in each envoy_dynamic_module_type_hosted_http_handle. See "Hosted HTTP filters".
+
+ NOTE: This function must be called on the main thread. Calling it again returns the same host.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @return the host. It stays valid until the network filter configuration is destroyed, which
+ happens after the destroy hooks of its filters and of its in-module configuration return.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+    ) -> envoy_dynamic_module_type_http_filter_host_envoy_ptr;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {

@@ -15,6 +15,7 @@
 #include "source/extensions/dynamic_modules/abi/abi.h"
 #include "source/extensions/dynamic_modules/abi_context_accessors.h"
 #include "source/extensions/dynamic_modules/abi_conversions.h"
+#include "source/extensions/dynamic_modules/hosted_http_filter.h"
 #include "source/extensions/filters/http/dynamic_modules/filter.h"
 
 // NOLINT(namespace-envoy)
@@ -649,6 +650,9 @@ envoy_dynamic_module_callback_http_filter_config_define_counter(
     envoy_dynamic_module_type_module_buffer name,
     envoy_dynamic_module_type_module_buffer* label_names, size_t label_names_length,
     size_t* counter_id_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_define_counter,
+                                            filter_config_envoy_ptr, name, label_names,
+                                            label_names_length, counter_id_ptr);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Acquire-load pairs with the release-store in the factory's
   // ``newDynamicModuleHttpFilterConfig``. See filter_config.h for the memory-order contract.
@@ -681,6 +685,8 @@ envoy_dynamic_module_callback_http_filter_increment_counter(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_increment_counter, filter_envoy_ptr, id,
+                                            label_values, label_values_length, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   // Handle the special case where the labels size is zero.
@@ -712,6 +718,9 @@ envoy_dynamic_module_callback_http_filter_config_define_gauge(
     envoy_dynamic_module_type_module_buffer name,
     envoy_dynamic_module_type_module_buffer* label_names, size_t label_names_length,
     size_t* gauge_id_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_define_gauge,
+                                            filter_config_envoy_ptr, name, label_names,
+                                            label_names_length, gauge_id_ptr);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Acquire-load pairs with the release-store in the factory's
   // ``newDynamicModuleHttpFilterConfig``. See filter_config.h for the memory-order contract.
@@ -745,6 +754,8 @@ envoy_dynamic_module_type_metrics_result envoy_dynamic_module_callback_http_filt
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_increment_gauge, filter_envoy_ptr, id,
+                                            label_values, label_values_length, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -772,6 +783,8 @@ envoy_dynamic_module_type_metrics_result envoy_dynamic_module_callback_http_filt
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_decrement_gauge, filter_envoy_ptr, id,
+                                            label_values, label_values_length, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -799,6 +812,8 @@ envoy_dynamic_module_type_metrics_result envoy_dynamic_module_callback_http_filt
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_set_gauge, filter_envoy_ptr, id,
+                                            label_values, label_values_length, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -828,6 +843,9 @@ envoy_dynamic_module_callback_http_filter_config_define_histogram(
     envoy_dynamic_module_type_module_buffer name,
     envoy_dynamic_module_type_module_buffer* label_names, size_t label_names_length,
     size_t* histogram_id_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_define_histogram,
+                                            filter_config_envoy_ptr, name, label_names,
+                                            label_names_length, histogram_id_ptr);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Acquire-load pairs with the release-store in the factory's
   // ``newDynamicModuleHttpFilterConfig``. See filter_config.h for the memory-order contract.
@@ -862,6 +880,8 @@ envoy_dynamic_module_callback_http_filter_record_histogram_value(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_record_histogram_value, filter_envoy_ptr,
+                                            id, label_values, label_values_length, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -890,6 +910,9 @@ envoy_dynamic_module_callback_http_filter_config_increment_counter(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_increment_counter,
+                                            filter_config_envoy_ptr, id, label_values,
+                                            label_values_length, value);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
 
   // Handle the special case where the labels size is zero.
@@ -921,6 +944,9 @@ envoy_dynamic_module_callback_http_filter_config_increment_gauge(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_increment_gauge,
+                                            filter_config_envoy_ptr, id, label_values,
+                                            label_values_length, value);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -950,6 +976,9 @@ envoy_dynamic_module_callback_http_filter_config_decrement_gauge(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_decrement_gauge,
+                                            filter_config_envoy_ptr, id, label_values,
+                                            label_values_length, value);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -978,6 +1007,8 @@ envoy_dynamic_module_type_metrics_result envoy_dynamic_module_callback_http_filt
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_set_gauge, filter_config_envoy_ptr,
+                                            id, label_values, label_values_length, value);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -1007,6 +1038,9 @@ envoy_dynamic_module_callback_http_filter_config_record_histogram_value(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_module_buffer* label_values, size_t label_values_length,
     uint64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_record_histogram_value,
+                                            filter_config_envoy_ptr, id, label_values,
+                                            label_values_length, value);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   // Handle the special case where the labels size is zero.
   if (label_values_length == 0) {
@@ -1035,6 +1069,8 @@ size_t envoy_dynamic_module_callback_http_filter_config_generic_secret_subscribe
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr,
     envoy_dynamic_module_type_module_buffer name,
     envoy_dynamic_module_type_module_buffer sds_config_source) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_generic_secret_subscribe,
+                                            filter_config_envoy_ptr, name, sds_config_source);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   return filter_config->subscribeGenericSecret(moduleBufferToStringView(name),
                                                moduleBufferToStringView(sds_config_source));
@@ -1043,6 +1079,8 @@ size_t envoy_dynamic_module_callback_http_filter_config_generic_secret_subscribe
 bool envoy_dynamic_module_callback_http_filter_get_generic_secret(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, size_t id,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_get_generic_secret, filter_envoy_ptr, id,
+                                            result);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return secretToModuleBuffer(filter->getFilterConfig().getGenericSecretById(id), result);
 }
@@ -1050,6 +1088,8 @@ bool envoy_dynamic_module_callback_http_filter_get_generic_secret(
 bool envoy_dynamic_module_callback_http_filter_config_get_generic_secret(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr, size_t id,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_get_generic_secret,
+                                            filter_config_envoy_ptr, id, result);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   return secretToModuleBuffer(filter_config->getGenericSecretById(id), result);
 }
@@ -1058,6 +1098,8 @@ envoy_dynamic_module_type_load_shed_point_envoy_ptr
 envoy_dynamic_module_callback_http_filter_config_get_load_shed_point(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr,
     envoy_dynamic_module_type_module_buffer name) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_get_load_shed_point,
+                                            filter_config_envoy_ptr, name);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   if (!filter_config->load_shed_point_provider_.has_value()) {
     return nullptr;
@@ -1070,6 +1112,8 @@ bool envoy_dynamic_module_callback_http_get_header(
     envoy_dynamic_module_type_http_header_type header_type,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_envoy_buffer* result,
     size_t index, size_t* optional_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_header, filter_envoy_ptr, header_type, key,
+                                            result, index, optional_size);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return getHeaderValueImpl(getHeaderMapByType(filter, header_type), key, result, index,
                             optional_size);
@@ -1080,6 +1124,8 @@ bool envoy_dynamic_module_callback_http_get_header_values(
     envoy_dynamic_module_type_http_header_type header_type,
     envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_envoy_buffer* result_buffer) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_header_values, filter_envoy_ptr, header_type,
+                                            key, result_buffer);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return getHeaderValuesImpl(getHeaderMapByType(filter, header_type), key, result_buffer);
 }
@@ -1088,6 +1134,8 @@ bool envoy_dynamic_module_callback_http_add_header(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_header_type header_type,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_add_header, filter_envoy_ptr, header_type, key,
+                                            value);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return addHeaderValueImpl(getHeaderMapByType(filter, header_type), key, value);
 }
@@ -1096,6 +1144,8 @@ bool envoy_dynamic_module_callback_http_set_header(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_header_type header_type,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_header, filter_envoy_ptr, header_type, key,
+                                            value);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return setHeaderValueImpl(getHeaderMapByType(filter, header_type), key, value);
 }
@@ -1103,6 +1153,7 @@ bool envoy_dynamic_module_callback_http_set_header(
 size_t envoy_dynamic_module_callback_http_get_headers_size(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_header_type header_type) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_headers_size, filter_envoy_ptr, header_type);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   HeadersMapOptConstRef headers_map = getHeaderMapByType(filter, header_type);
   if (!headers_map.has_value()) {
@@ -1115,6 +1166,8 @@ bool envoy_dynamic_module_callback_http_get_headers(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_header_type header_type,
     envoy_dynamic_module_type_envoy_http_header* result_headers) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_headers, filter_envoy_ptr, header_type,
+                                            result_headers);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return getHeadersImpl(getHeaderMapByType(filter, header_type), result_headers);
 }
@@ -1123,6 +1176,8 @@ void envoy_dynamic_module_callback_http_send_response(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint32_t status_code,
     envoy_dynamic_module_type_module_http_header* headers_vector, size_t headers_vector_size,
     envoy_dynamic_module_type_module_buffer body, envoy_dynamic_module_type_module_buffer details) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_send_response, filter_envoy_ptr, status_code,
+                                            headers_vector, headers_vector_size, body, details);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->isDestroyed()) {
     return;
@@ -1159,6 +1214,8 @@ void envoy_dynamic_module_callback_http_send_response_headers(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_http_header* headers_vector, size_t headers_vector_size,
     bool end_stream) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_send_response_headers, filter_envoy_ptr,
+                                            headers_vector, headers_vector_size, end_stream);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->isDestroyed()) {
     return;
@@ -1179,6 +1236,8 @@ void envoy_dynamic_module_callback_http_send_response_headers(
 void envoy_dynamic_module_callback_http_send_response_data(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer data, bool end_stream) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_send_response_data, filter_envoy_ptr, data,
+                                            end_stream);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->isDestroyed()) {
     return;
@@ -1191,6 +1250,8 @@ void envoy_dynamic_module_callback_http_send_response_data(
 void envoy_dynamic_module_callback_http_send_response_trailers(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_http_header* trailers_vector, size_t trailers_vector_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_send_response_trailers, filter_envoy_ptr,
+                                            trailers_vector, trailers_vector_size);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->isDestroyed()) {
     return;
@@ -1211,6 +1272,7 @@ void envoy_dynamic_module_callback_http_send_response_trailers(
 size_t envoy_dynamic_module_callback_http_get_body_size(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_body_type body_type) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_body_size, filter_envoy_ptr, body_type);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto buffer = getBufferByType(filter, body_type);
   if (!buffer) {
@@ -1223,6 +1285,8 @@ bool envoy_dynamic_module_callback_http_get_body_chunks(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_body_type body_type,
     envoy_dynamic_module_type_envoy_buffer* result_buffer_vector) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_body_chunks, filter_envoy_ptr, body_type,
+                                            result_buffer_vector);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto buffer = getBufferByType(filter, body_type);
   if (!buffer) {
@@ -1235,6 +1299,7 @@ bool envoy_dynamic_module_callback_http_get_body_chunks(
 size_t envoy_dynamic_module_callback_http_get_body_chunks_size(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_body_type body_type) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_body_chunks_size, filter_envoy_ptr, body_type);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto buffer = getBufferByType(filter, body_type);
   if (!buffer) {
@@ -1247,6 +1312,7 @@ bool envoy_dynamic_module_callback_http_append_body(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_body_type body_type,
     envoy_dynamic_module_type_module_buffer data) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_append_body, filter_envoy_ptr, body_type, data);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   absl::string_view data_view{data.ptr, data.length};
 
@@ -1310,6 +1376,8 @@ bool envoy_dynamic_module_callback_http_append_body(
 bool envoy_dynamic_module_callback_http_drain_body(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_body_type body_type, size_t number_of_bytes) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_drain_body, filter_envoy_ptr, body_type,
+                                            number_of_bytes);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   switch (body_type) {
@@ -1361,6 +1429,7 @@ bool envoy_dynamic_module_callback_http_drain_body(
 
 bool envoy_dynamic_module_callback_http_received_buffered_request_body(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_received_buffered_request_body, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->current_request_body_ == nullptr || filter->decoder_callbacks_ == nullptr) {
     return false;
@@ -1370,6 +1439,7 @@ bool envoy_dynamic_module_callback_http_received_buffered_request_body(
 
 bool envoy_dynamic_module_callback_http_received_buffered_response_body(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_received_buffered_response_body, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->current_response_body_ == nullptr || filter->encoder_callbacks_ == nullptr) {
     return false;
@@ -1381,6 +1451,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_metadata_number(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     double value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_metadata_number, filter_envoy_ptr, ns,
+                                            key, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1397,6 +1469,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_number(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     double* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_number, filter_envoy_ptr,
+                                            metadata_source, ns, key, result);
   const auto key_metadata = getMetadataValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!key_metadata) {
     return false;
@@ -1415,6 +1489,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_metadata_string(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_metadata_string, filter_envoy_ptr, ns,
+                                            key, value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1431,6 +1507,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_metadata_string_batch(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns,
     const envoy_dynamic_module_type_module_key_value_pair* entries, size_t entries_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_metadata_string_batch,
+                                            filter_envoy_ptr, ns, entries, entries_size);
   if (entries_size == 0) {
     // An empty batch is a no-op and must not create the namespace.
     return;
@@ -1454,6 +1532,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_metadata_struct(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns,
     envoy_dynamic_module_type_module_buffer serialized_struct) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_metadata_struct, filter_envoy_ptr, ns,
+                                            serialized_struct);
   Protobuf::Struct metadata_value;
   if (!metadata_value.ParseFromArray(serialized_struct.ptr,
                                      static_cast<int>(serialized_struct.length))) {
@@ -1474,6 +1554,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_typed_metadata(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns,
     envoy_dynamic_module_type_module_buffer serialized_any) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_typed_metadata, filter_envoy_ptr, ns,
+                                            serialized_any);
   Protobuf::Any typed_value;
   if (!typed_value.ParseFromArray(serialized_any.ptr, static_cast<int>(serialized_any.length))) {
     ENVOY_LOG_TO_LOGGER(Envoy::Logger::Registry::getLog(Envoy::Logger::Id::dynamic_modules), error,
@@ -1496,6 +1578,8 @@ bool envoy_dynamic_module_callback_http_get_typed_metadata(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_envoy_buffer* type_url,
     envoy_dynamic_module_type_envoy_buffer* value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_typed_metadata, filter_envoy_ptr,
+                                            metadata_source, ns, type_url, value);
   const auto* metadata = getMetadata(filter_envoy_ptr, metadata_source);
   if (metadata == nullptr) {
     return false;
@@ -1514,6 +1598,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_string(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_string, filter_envoy_ptr,
+                                            metadata_source, ns, key, result);
   const auto key_metadata = getMetadataValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!key_metadata) {
     return false;
@@ -1533,6 +1619,8 @@ void envoy_dynamic_module_callback_http_set_dynamic_metadata_bool(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     bool value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_dynamic_metadata_bool, filter_envoy_ptr, ns,
+                                            key, value);
   auto* metadata_value = getMutableDynamicMetadataValue(filter_envoy_ptr, ns, key);
   if (!metadata_value) {
     // If stream info is not available, we cannot guarantee that the namespace is created.
@@ -1547,6 +1635,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_bool(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     bool* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_bool, filter_envoy_ptr,
+                                            metadata_source, ns, key, result);
   const auto key_metadata = getMetadataValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!key_metadata) {
     return false;
@@ -1565,6 +1655,8 @@ size_t envoy_dynamic_module_callback_http_get_metadata_keys_count(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_keys_count, filter_envoy_ptr,
+                                            metadata_source, ns);
   const auto metadata_namespace = getMetadataNamespace(filter_envoy_ptr, metadata_source, ns);
   if (!metadata_namespace) {
     return 0;
@@ -1577,6 +1669,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_keys(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns,
     envoy_dynamic_module_type_envoy_buffer* result_buffer_vector) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_keys, filter_envoy_ptr,
+                                            metadata_source, ns, result_buffer_vector);
   const auto metadata_namespace = getMetadataNamespace(filter_envoy_ptr, metadata_source, ns);
   if (!metadata_namespace) {
     return false;
@@ -1592,6 +1686,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_keys(
 size_t envoy_dynamic_module_callback_http_get_metadata_namespaces_count(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_metadata_source metadata_source) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_namespaces_count, filter_envoy_ptr,
+                                            metadata_source);
   const auto metadata = getMetadata(filter_envoy_ptr, metadata_source);
   if (!metadata) {
     return 0;
@@ -1603,6 +1699,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_namespaces(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_envoy_buffer* result_buffer_vector) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_namespaces, filter_envoy_ptr,
+                                            metadata_source, result_buffer_vector);
   const auto metadata = getMetadata(filter_envoy_ptr, metadata_source);
   if (!metadata) {
     return false;
@@ -1619,6 +1717,8 @@ bool envoy_dynamic_module_callback_http_add_dynamic_metadata_list_number(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     double value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_add_dynamic_metadata_list_number, filter_envoy_ptr,
+                                            ns, key, value);
   auto* list_value = getMutableDynamicMetadataListValue(filter_envoy_ptr, ns, key);
   if (!list_value) {
     return false;
@@ -1631,6 +1731,8 @@ bool envoy_dynamic_module_callback_http_add_dynamic_metadata_list_string(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_add_dynamic_metadata_list_string, filter_envoy_ptr,
+                                            ns, key, value);
   auto* list_value = getMutableDynamicMetadataListValue(filter_envoy_ptr, ns, key);
   if (!list_value) {
     return false;
@@ -1643,6 +1745,8 @@ bool envoy_dynamic_module_callback_http_add_dynamic_metadata_list_bool(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     bool value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_add_dynamic_metadata_list_bool, filter_envoy_ptr,
+                                            ns, key, value);
   auto* list_value = getMutableDynamicMetadataListValue(filter_envoy_ptr, ns, key);
   if (!list_value) {
     return false;
@@ -1656,6 +1760,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_list_size(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     size_t* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_list_size, filter_envoy_ptr,
+                                            metadata_source, ns, key, result);
   const auto* list_value = getMetadataListValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!list_value) {
     return false;
@@ -1669,6 +1775,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_list_number(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     size_t index, double* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_list_number, filter_envoy_ptr,
+                                            metadata_source, ns, key, index, result);
   const auto* list_value = getMetadataListValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!list_value) {
     return false;
@@ -1695,6 +1803,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_list_string(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     size_t index, envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_list_string, filter_envoy_ptr,
+                                            metadata_source, ns, key, index, result);
   const auto* list_value = getMetadataListValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!list_value) {
     return false;
@@ -1722,6 +1832,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_list_bool(
     envoy_dynamic_module_type_metadata_source metadata_source,
     envoy_dynamic_module_type_module_buffer ns, envoy_dynamic_module_type_module_buffer key,
     size_t index, bool* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_list_bool, filter_envoy_ptr,
+                                            metadata_source, ns, key, index, result);
   const auto* list_value = getMetadataListValue(filter_envoy_ptr, metadata_source, ns, key);
   if (!list_value) {
     return false;
@@ -1749,6 +1861,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_nested_string(
     envoy_dynamic_module_type_module_buffer ns,
     const envoy_dynamic_module_type_module_metadata_path_component* path, size_t path_length,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_nested_string, filter_envoy_ptr,
+                                            metadata_source, ns, path, path_length, result);
   const auto* value =
       getMetadataValueByPath(filter_envoy_ptr, metadata_source, ns, path, path_length);
   if (value == nullptr || !value->has_string_value()) {
@@ -1765,6 +1879,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_nested_number(
     envoy_dynamic_module_type_module_buffer ns,
     const envoy_dynamic_module_type_module_metadata_path_component* path, size_t path_length,
     double* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_nested_number, filter_envoy_ptr,
+                                            metadata_source, ns, path, path_length, result);
   const auto* value =
       getMetadataValueByPath(filter_envoy_ptr, metadata_source, ns, path, path_length);
   if (value == nullptr || !value->has_number_value()) {
@@ -1780,6 +1896,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_nested_bool(
     envoy_dynamic_module_type_module_buffer ns,
     const envoy_dynamic_module_type_module_metadata_path_component* path, size_t path_length,
     bool* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_nested_bool, filter_envoy_ptr,
+                                            metadata_source, ns, path, path_length, result);
   const auto* value =
       getMetadataValueByPath(filter_envoy_ptr, metadata_source, ns, path, path_length);
   if (value == nullptr || !value->has_bool_value()) {
@@ -1795,6 +1913,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_nested_list_size(
     envoy_dynamic_module_type_module_buffer ns,
     const envoy_dynamic_module_type_module_metadata_path_component* path, size_t path_length,
     size_t* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_metadata_nested_list_size, filter_envoy_ptr,
+                                            metadata_source, ns, path, path_length, result);
   const auto* value =
       getMetadataValueByPath(filter_envoy_ptr, metadata_source, ns, path, path_length);
   if (value == nullptr || !value->has_list_value()) {
@@ -1807,6 +1927,8 @@ bool envoy_dynamic_module_callback_http_get_metadata_nested_list_size(
 bool envoy_dynamic_module_callback_http_set_filter_state_bytes(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_filter_state_bytes, filter_envoy_ptr, key,
+                                            value);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1823,6 +1945,8 @@ bool envoy_dynamic_module_callback_http_set_filter_state_value(
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_module_buffer value,
     envoy_dynamic_module_type_filter_state_life_span life_span,
     envoy_dynamic_module_type_filter_state_stream_sharing stream_sharing) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_filter_state_value, filter_envoy_ptr, key,
+                                            value, life_span, stream_sharing);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1839,6 +1963,8 @@ bool envoy_dynamic_module_callback_http_set_filter_state_value(
 bool envoy_dynamic_module_callback_http_get_filter_state_bytes(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_filter_state_bytes, filter_envoy_ptr, key,
+                                            result);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1861,6 +1987,8 @@ bool envoy_dynamic_module_callback_http_get_filter_state_bytes(
 bool envoy_dynamic_module_callback_http_set_filter_state_typed(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_filter_state_typed, filter_envoy_ptr, key,
+                                            value);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1876,6 +2004,8 @@ bool envoy_dynamic_module_callback_http_set_filter_state_typed(
 bool envoy_dynamic_module_callback_http_get_filter_state_typed(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key, envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_filter_state_typed, filter_envoy_ptr, key,
+                                            result);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1912,6 +2042,7 @@ bool envoy_dynamic_module_callback_http_get_filter_state_typed(
 bool envoy_dynamic_module_callback_http_has_filter_state(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_has_filter_state, filter_envoy_ptr, key);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1928,6 +2059,8 @@ bool envoy_dynamic_module_callback_http_set_filter_state_object(
     envoy_dynamic_module_type_filter_state_object_module_ptr module_object,
     envoy_dynamic_module_type_filter_state_object_destructor destructor,
     envoy_dynamic_module_type_filter_state_life_span life_span) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_filter_state_object, filter_envoy_ptr, key,
+                                            module_object, destructor, life_span);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   // Ownership transferred to Envoy; on every failure path free the object rather than leak it.
@@ -1966,6 +2099,7 @@ envoy_dynamic_module_type_filter_state_object_module_ptr
 envoy_dynamic_module_callback_http_get_filter_state_object(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer key) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_filter_state_object, filter_envoy_ptr, key);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (!stream_info) {
@@ -1989,6 +2123,7 @@ envoy_dynamic_module_callback_http_get_filter_state_object(
 
 void envoy_dynamic_module_callback_http_clear_route_cache(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_clear_route_cache, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
     return;
@@ -2003,6 +2138,7 @@ void envoy_dynamic_module_callback_http_clear_route_cache(
 envoy_dynamic_module_type_http_filter_per_route_config_module_ptr
 envoy_dynamic_module_callback_get_most_specific_route_config(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(get_most_specific_route_config, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
     return nullptr;
@@ -2020,6 +2156,8 @@ bool envoy_dynamic_module_callback_http_filter_get_attribute_string(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_attribute_id attribute_id,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_get_attribute_string, filter_envoy_ptr,
+                                            attribute_id, result);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   bool ok = false;
   switch (attribute_id) {
@@ -2240,6 +2378,8 @@ bool envoy_dynamic_module_callback_http_filter_get_attribute_string(
 bool envoy_dynamic_module_callback_http_filter_get_attribute_int(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_attribute_id attribute_id, uint64_t* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_get_attribute_int, filter_envoy_ptr,
+                                            attribute_id, result);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   bool ok = false;
   switch (attribute_id) {
@@ -2316,6 +2456,8 @@ bool envoy_dynamic_module_callback_http_filter_get_attribute_int(
 bool envoy_dynamic_module_callback_http_filter_get_attribute_bool(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_attribute_id attribute_id, bool* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_get_attribute_bool, filter_envoy_ptr,
+                                            attribute_id, result);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   bool ok = false;
   switch (attribute_id) {
@@ -2342,6 +2484,7 @@ bool envoy_dynamic_module_callback_http_filter_get_attribute_bool(
 void envoy_dynamic_module_callback_http_get_timing_info(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_timing_info_v2* timing_out) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_timing_info, filter_envoy_ptr, timing_out);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   ContextAccessor::getTimingInfoV2(filter->streamInfo(), timing_out);
 }
@@ -2349,6 +2492,7 @@ void envoy_dynamic_module_callback_http_get_timing_info(
 void envoy_dynamic_module_callback_http_add_custom_flag(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer flag) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_add_custom_flag, filter_envoy_ptr, flag);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
     return;
@@ -2384,6 +2528,8 @@ bool envoy_dynamic_module_callback_http_set_socket_option_int(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, int64_t level, int64_t name,
     envoy_dynamic_module_type_socket_option_state state,
     envoy_dynamic_module_type_socket_direction direction, int64_t value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_socket_option_int, filter_envoy_ptr, level,
+                                            name, state, direction, value);
   ASSERT(validateHttpSocketState(state));
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
@@ -2430,6 +2576,8 @@ bool envoy_dynamic_module_callback_http_set_socket_option_bytes(
     envoy_dynamic_module_type_socket_option_state state,
     envoy_dynamic_module_type_socket_direction direction,
     envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_socket_option_bytes, filter_envoy_ptr, level,
+                                            name, state, direction, value);
   ASSERT(validateHttpSocketState(state));
   if (value.ptr == nullptr) {
     return false;
@@ -2480,6 +2628,8 @@ bool envoy_dynamic_module_callback_http_get_socket_option_int(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, int64_t level, int64_t name,
     envoy_dynamic_module_type_socket_option_state state,
     envoy_dynamic_module_type_socket_direction direction, int64_t* value_out) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_socket_option_int, filter_envoy_ptr, level,
+                                            name, state, direction, value_out);
   ASSERT(validateHttpSocketState(state));
   if (value_out == nullptr) {
     return false;
@@ -2493,6 +2643,8 @@ bool envoy_dynamic_module_callback_http_get_socket_option_bytes(
     envoy_dynamic_module_type_socket_option_state state,
     envoy_dynamic_module_type_socket_direction direction,
     envoy_dynamic_module_type_envoy_buffer* value_out) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_socket_option_bytes, filter_envoy_ptr, level,
+                                            name, state, direction, value_out);
   ASSERT(validateHttpSocketState(state));
   if (value_out == nullptr) {
     return false;
@@ -2509,6 +2661,7 @@ bool envoy_dynamic_module_callback_http_get_socket_option_bytes(
 
 uint64_t envoy_dynamic_module_callback_http_get_buffer_limit(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_buffer_limit, filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* callbacks = filter->callbacks();
   if (callbacks == nullptr) {
@@ -2519,6 +2672,7 @@ uint64_t envoy_dynamic_module_callback_http_get_buffer_limit(
 
 void envoy_dynamic_module_callback_http_set_buffer_limit(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint64_t limit) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_buffer_limit, filter_envoy_ptr, limit);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* callbacks = filter->callbacks();
   if (callbacks == nullptr) {
@@ -2533,6 +2687,9 @@ envoy_dynamic_module_callback_http_filter_http_callout(
     envoy_dynamic_module_type_module_buffer cluster_name,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size,
     envoy_dynamic_module_type_module_buffer body, uint64_t timeout_milliseconds) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_http_callout, filter_envoy_ptr, callout_id,
+                                            cluster_name, headers, headers_size, body,
+                                            timeout_milliseconds);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   // Try to get the cluster from the cluster manager for the given cluster name.
@@ -2567,6 +2724,9 @@ envoy_dynamic_module_callback_http_filter_start_http_stream(
     envoy_dynamic_module_type_module_buffer cluster_name,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size,
     envoy_dynamic_module_type_module_buffer body, bool end_stream, uint64_t timeout_milliseconds) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_start_http_stream, filter_envoy_ptr,
+                                            stream_id_out, cluster_name, headers, headers_size,
+                                            body, end_stream, timeout_milliseconds);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   // Try to get the cluster from the cluster manager for the given cluster name.
@@ -2596,6 +2756,8 @@ envoy_dynamic_module_callback_http_filter_start_http_stream(
 
 void envoy_dynamic_module_callback_http_filter_reset_http_stream(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint64_t stream_id) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_reset_http_stream, filter_envoy_ptr,
+                                            stream_id);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   filter->resetHttpStream(stream_id);
 }
@@ -2603,6 +2765,8 @@ void envoy_dynamic_module_callback_http_filter_reset_http_stream(
 bool envoy_dynamic_module_callback_http_stream_send_data(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint64_t stream_id,
     envoy_dynamic_module_type_module_buffer data, bool end_stream) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_stream_send_data, filter_envoy_ptr, stream_id,
+                                            data, end_stream);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   // Create a buffer and send the data.
@@ -2616,6 +2780,8 @@ bool envoy_dynamic_module_callback_http_stream_send_data(
 bool envoy_dynamic_module_callback_http_stream_send_trailers(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint64_t stream_id,
     envoy_dynamic_module_type_module_http_header* trailers, size_t trailers_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_stream_send_trailers, filter_envoy_ptr, stream_id,
+                                            trailers, trailers_size);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
 
   // Construct the trailers.
@@ -2634,18 +2800,22 @@ bool envoy_dynamic_module_callback_http_stream_send_trailers(
 envoy_dynamic_module_type_http_filter_scheduler_module_ptr
 envoy_dynamic_module_callback_http_filter_scheduler_new(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_scheduler_new, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return new DynamicModuleHttpFilterScheduler(filter->ensureSchedulerTarget());
 }
 
 void envoy_dynamic_module_callback_http_filter_scheduler_delete(
     envoy_dynamic_module_type_http_filter_scheduler_module_ptr scheduler_module_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_scheduler_delete, scheduler_module_ptr);
   delete static_cast<DynamicModuleHttpFilterScheduler*>(scheduler_module_ptr);
 }
 
 void envoy_dynamic_module_callback_http_filter_scheduler_commit(
     envoy_dynamic_module_type_http_filter_scheduler_module_ptr scheduler_module_ptr,
     uint64_t event_id) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_scheduler_commit, scheduler_module_ptr,
+                                            event_id);
   DynamicModuleHttpFilterScheduler* scheduler =
       static_cast<DynamicModuleHttpFilterScheduler*>(scheduler_module_ptr);
   scheduler->commit(event_id);
@@ -2654,18 +2824,24 @@ void envoy_dynamic_module_callback_http_filter_scheduler_commit(
 envoy_dynamic_module_type_http_filter_config_scheduler_module_ptr
 envoy_dynamic_module_callback_http_filter_config_scheduler_new(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_scheduler_new,
+                                            filter_config_envoy_ptr);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   return new DynamicModuleHttpFilterConfigScheduler(filter_config->scheduler_target_);
 }
 
 void envoy_dynamic_module_callback_http_filter_config_scheduler_delete(
     envoy_dynamic_module_type_http_filter_config_scheduler_module_ptr scheduler_module_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_scheduler_delete,
+                                            scheduler_module_ptr);
   delete static_cast<DynamicModuleHttpFilterConfigScheduler*>(scheduler_module_ptr);
 }
 
 void envoy_dynamic_module_callback_http_filter_config_scheduler_commit(
     envoy_dynamic_module_type_http_filter_config_scheduler_module_ptr scheduler_module_ptr,
     uint64_t event_id) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_scheduler_commit,
+                                            scheduler_module_ptr, event_id);
   DynamicModuleHttpFilterConfigScheduler* scheduler =
       static_cast<DynamicModuleHttpFilterConfigScheduler*>(scheduler_module_ptr);
   scheduler->commit(event_id);
@@ -2677,6 +2853,9 @@ envoy_dynamic_module_callback_http_filter_config_http_callout(
     uint64_t* callout_id_out, envoy_dynamic_module_type_module_buffer cluster_name,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size,
     envoy_dynamic_module_type_module_buffer body, uint64_t timeout_milliseconds) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_http_callout,
+                                            filter_config_envoy_ptr, callout_id_out, cluster_name,
+                                            headers, headers_size, body, timeout_milliseconds);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
 
   absl::string_view cluster_name_view(cluster_name.ptr, cluster_name.length);
@@ -2708,6 +2887,9 @@ envoy_dynamic_module_callback_http_filter_config_start_http_stream(
     uint64_t* stream_id_out, envoy_dynamic_module_type_module_buffer cluster_name,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size,
     envoy_dynamic_module_type_module_buffer body, bool end_stream, uint64_t timeout_milliseconds) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(
+      http_filter_config_start_http_stream, filter_config_envoy_ptr, stream_id_out, cluster_name,
+      headers, headers_size, body, end_stream, timeout_milliseconds);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
 
   absl::string_view cluster_name_view(cluster_name.ptr, cluster_name.length);
@@ -2735,6 +2917,8 @@ envoy_dynamic_module_callback_http_filter_config_start_http_stream(
 void envoy_dynamic_module_callback_http_filter_config_reset_http_stream(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr,
     uint64_t stream_id) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_reset_http_stream,
+                                            filter_config_envoy_ptr, stream_id);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
   filter_config->resetHttpStream(stream_id);
 }
@@ -2742,6 +2926,8 @@ void envoy_dynamic_module_callback_http_filter_config_reset_http_stream(
 bool envoy_dynamic_module_callback_http_filter_config_stream_send_data(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr,
     uint64_t stream_id, envoy_dynamic_module_type_module_buffer data, bool end_stream) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_stream_send_data,
+                                            filter_config_envoy_ptr, stream_id, data, end_stream);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
 
   Buffer::OwnedImpl buffer;
@@ -2755,6 +2941,9 @@ bool envoy_dynamic_module_callback_http_filter_config_stream_send_trailers(
     envoy_dynamic_module_type_http_filter_config_envoy_ptr filter_config_envoy_ptr,
     uint64_t stream_id, envoy_dynamic_module_type_module_http_header* trailers,
     size_t trailers_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_config_stream_send_trailers,
+                                            filter_config_envoy_ptr, stream_id, trailers,
+                                            trailers_size);
   auto filter_config = static_cast<DynamicModuleHttpFilterConfig*>(filter_config_envoy_ptr);
 
   std::unique_ptr<RequestTrailerMapImpl> trailer_map = Http::RequestTrailerMapImpl::create();
@@ -2770,18 +2959,21 @@ bool envoy_dynamic_module_callback_http_filter_config_stream_send_trailers(
 
 void envoy_dynamic_module_callback_http_filter_continue_decoding(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_continue_decoding, filter_envoy_ptr);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   filter->continueDecoding();
 }
 
 void envoy_dynamic_module_callback_http_filter_continue_encoding(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_continue_encoding, filter_envoy_ptr);
   DynamicModuleHttpFilter* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   filter->continueEncoding();
 }
 
 uint32_t envoy_dynamic_module_callback_http_filter_get_worker_index(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_get_worker_index, filter_envoy_ptr);
   auto filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   return filter->workerIndex();
 }
@@ -2790,6 +2982,7 @@ uint32_t envoy_dynamic_module_callback_http_filter_get_worker_index(
 
 envoy_dynamic_module_type_span_envoy_ptr envoy_dynamic_module_callback_http_get_active_span(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_active_span, filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   Tracing::Span& span = filter->activeSpan();
   // Return nullptr if the span is a NullSpan (tracing is not enabled).
@@ -2802,6 +2995,7 @@ envoy_dynamic_module_type_span_envoy_ptr envoy_dynamic_module_callback_http_get_
 void envoy_dynamic_module_callback_http_span_set_tag(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_set_tag, span_ptr, key, value);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2814,6 +3008,7 @@ void envoy_dynamic_module_callback_http_span_set_tag(
 void envoy_dynamic_module_callback_http_span_set_tag_batch(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     const envoy_dynamic_module_type_module_key_value_pair* tags, size_t tags_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_set_tag_batch, span_ptr, tags, tags_size);
   if (span_ptr == nullptr || tags_size == 0) {
     return;
   }
@@ -2828,6 +3023,7 @@ void envoy_dynamic_module_callback_http_span_set_tag_batch(
 void envoy_dynamic_module_callback_http_span_set_operation(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     envoy_dynamic_module_type_module_buffer operation) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_set_operation, span_ptr, operation);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2840,6 +3036,7 @@ void envoy_dynamic_module_callback_http_span_log(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     envoy_dynamic_module_type_module_buffer event) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_log, filter_envoy_ptr, span_ptr, event);
   if (filter_envoy_ptr == nullptr || span_ptr == nullptr) {
     return;
   }
@@ -2854,6 +3051,7 @@ void envoy_dynamic_module_callback_http_span_log(
 
 void envoy_dynamic_module_callback_http_span_set_sampled(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr, bool sampled) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_set_sampled, span_ptr, sampled);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2863,6 +3061,7 @@ void envoy_dynamic_module_callback_http_span_set_sampled(
 
 void envoy_dynamic_module_callback_http_span_disable_local_decision(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_disable_local_decision, span_ptr);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2877,6 +3076,7 @@ static thread_local std::string tls_trace_string_storage;
 bool envoy_dynamic_module_callback_http_span_get_baggage(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_get_baggage, span_ptr, key, result);
   if (span_ptr == nullptr || result == nullptr) {
     return false;
   }
@@ -2896,6 +3096,7 @@ bool envoy_dynamic_module_callback_http_span_get_baggage(
 void envoy_dynamic_module_callback_http_span_set_baggage(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
     envoy_dynamic_module_type_module_buffer value) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_set_baggage, span_ptr, key, value);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2908,6 +3109,7 @@ void envoy_dynamic_module_callback_http_span_set_baggage(
 bool envoy_dynamic_module_callback_http_span_get_trace_id(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_get_trace_id, span_ptr, result);
   if (span_ptr == nullptr || result == nullptr) {
     return false;
   }
@@ -2926,6 +3128,7 @@ bool envoy_dynamic_module_callback_http_span_get_trace_id(
 bool envoy_dynamic_module_callback_http_span_get_span_id(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_get_span_id, span_ptr, result);
   if (span_ptr == nullptr || result == nullptr) {
     return false;
   }
@@ -2943,6 +3146,7 @@ bool envoy_dynamic_module_callback_http_span_get_span_id(
 
 bool envoy_dynamic_module_callback_http_span_is_sampled(
     envoy_dynamic_module_type_span_envoy_ptr span_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_is_sampled, span_ptr);
   if (span_ptr == nullptr) {
     return false;
   }
@@ -2953,6 +3157,8 @@ envoy_dynamic_module_type_child_span_module_ptr envoy_dynamic_module_callback_ht
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
     envoy_dynamic_module_type_module_buffer operation_name) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_span_spawn_child, filter_envoy_ptr, span_ptr,
+                                            operation_name);
   if (filter_envoy_ptr == nullptr || span_ptr == nullptr) {
     return nullptr;
   }
@@ -2978,6 +3184,7 @@ envoy_dynamic_module_type_child_span_module_ptr envoy_dynamic_module_callback_ht
 
 void envoy_dynamic_module_callback_http_child_span_finish(
     envoy_dynamic_module_type_child_span_module_ptr span_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_child_span_finish, span_ptr);
   if (span_ptr == nullptr) {
     return;
   }
@@ -2991,6 +3198,7 @@ void envoy_dynamic_module_callback_http_child_span_finish(
 bool envoy_dynamic_module_callback_http_get_cluster_name(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_cluster_name, filter_envoy_ptr, result);
   if (result == nullptr) {
     return false;
   }
@@ -3012,6 +3220,8 @@ bool envoy_dynamic_module_callback_http_get_cluster_name(
 bool envoy_dynamic_module_callback_http_get_cluster_host_count(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, uint32_t priority,
     size_t* total_count, size_t* healthy_count, size_t* degraded_count) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_cluster_host_count, filter_envoy_ptr, priority,
+                                            total_count, healthy_count, degraded_count);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* callbacks = filter->callbacks();
   if (callbacks == nullptr) {
@@ -3054,6 +3264,8 @@ bool envoy_dynamic_module_callback_http_get_cluster_host_count(
 bool envoy_dynamic_module_callback_http_set_upstream_override_host(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer host, bool strict) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_set_upstream_override_host, filter_envoy_ptr, host,
+                                            strict);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
     return false;
@@ -3075,6 +3287,7 @@ bool envoy_dynamic_module_callback_http_set_upstream_override_host(
 
 uint64_t envoy_dynamic_module_callback_http_get_upstream_connection_id(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_connection_id, filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr || !upstream_info->upstreamConnectionId().has_value()) {
@@ -3086,6 +3299,8 @@ uint64_t envoy_dynamic_module_callback_http_get_upstream_connection_id(
 bool envoy_dynamic_module_callback_http_get_upstream_remote_address(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_remote_address, filter_envoy_ptr,
+                                            result);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr) {
@@ -3103,6 +3318,8 @@ bool envoy_dynamic_module_callback_http_get_upstream_remote_address(
 bool envoy_dynamic_module_callback_http_get_downstream_direct_remote_address(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_envoy_buffer* result) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_downstream_direct_remote_address,
+                                            filter_envoy_ptr, result);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* stream_info = filter->streamInfo();
   if (stream_info == nullptr) {
@@ -3119,6 +3336,8 @@ bool envoy_dynamic_module_callback_http_get_downstream_direct_remote_address(
 
 size_t envoy_dynamic_module_callback_http_get_upstream_hosts_attempted_size(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_hosts_attempted_size,
+                                            filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr) {
@@ -3136,6 +3355,8 @@ size_t envoy_dynamic_module_callback_http_get_upstream_hosts_attempted_size(
 bool envoy_dynamic_module_callback_http_get_upstream_hosts_attempted(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_envoy_buffer* hosts_out) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_hosts_attempted, filter_envoy_ptr,
+                                            hosts_out);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr) {
@@ -3159,6 +3380,8 @@ bool envoy_dynamic_module_callback_http_get_upstream_hosts_attempted(
 
 size_t envoy_dynamic_module_callback_http_get_upstream_connection_ids_attempted_size(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_connection_ids_attempted_size,
+                                            filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr) {
@@ -3170,6 +3393,8 @@ size_t envoy_dynamic_module_callback_http_get_upstream_connection_ids_attempted_
 bool envoy_dynamic_module_callback_http_get_upstream_connection_ids_attempted(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     uint64_t* connection_ids_out) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_get_upstream_connection_ids_attempted,
+                                            filter_envoy_ptr, connection_ids_out);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   const auto* upstream_info = filter->upstreamInfo();
   if (upstream_info == nullptr) {
@@ -3188,6 +3413,8 @@ void envoy_dynamic_module_callback_http_filter_reset_stream(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_http_filter_stream_reset_reason reason,
     envoy_dynamic_module_type_module_buffer details) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_reset_stream, filter_envoy_ptr, reason,
+                                            details);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr || filter->streamControlBlocked("reset_stream")) {
     return;
@@ -3213,6 +3440,8 @@ void envoy_dynamic_module_callback_http_filter_reset_stream(
 
 void envoy_dynamic_module_callback_http_filter_send_go_away_and_close(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr, bool graceful) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_send_go_away_and_close, filter_envoy_ptr,
+                                            graceful);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   // A graceful go away only starts a drain. An immediate one closes the connection, which resets
   // every stream on it, the one whose hook is running included.
@@ -3226,6 +3455,8 @@ void envoy_dynamic_module_callback_http_filter_send_go_away_and_close(
 bool envoy_dynamic_module_callback_http_filter_recreate_stream(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_filter_recreate_stream, filter_envoy_ptr, headers,
+                                            headers_size);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr || filter->streamControlBlocked("recreate_stream")) {
     return false;
@@ -3250,6 +3481,7 @@ bool envoy_dynamic_module_callback_http_filter_recreate_stream(
 
 void envoy_dynamic_module_callback_http_clear_route_cluster_cache(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_clear_route_cluster_cache, filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   if (filter->decoder_callbacks_ == nullptr) {
     return;
@@ -3263,6 +3495,8 @@ void envoy_dynamic_module_callback_http_clear_route_cluster_cache(
 
 void envoy_dynamic_module_callback_http_drain_connection_upon_completion(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr) {
+  ENVOY_DYNAMIC_MODULE_HOSTED_HTTP_DISPATCH(http_drain_connection_upon_completion,
+                                            filter_envoy_ptr);
   auto* filter = static_cast<DynamicModuleHttpFilter*>(filter_envoy_ptr);
   auto* stream_info = filter->streamInfo();
   if (stream_info == nullptr) {

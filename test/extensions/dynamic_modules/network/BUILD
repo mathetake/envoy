@@ -90,6 +90,7 @@ envoy_extension_cc_test(
     name = "abi_impl_test",
     srcs = ["abi_impl_test.cc"],
     data = [
+        "//test/extensions/dynamic_modules/test_data/c:hosted_http_filter_host",
         "//test/extensions/dynamic_modules/test_data/c:network_no_op",
     ],
     extension_names = ["envoy.filters.network.dynamic_modules"],

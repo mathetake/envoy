@@ -17171,6 +17171,50 @@ fn test_network_filter_config_get_load_shed_point() {
   check_load_shed_points(|name| config.get_load_shed_point(name));
 }
 
+// Returns the configuration pointer with the lowest bit set, so a test can check that the SDK
+// passes the right configuration and returns the host unchanged.
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
+  filter_config_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+) -> abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr {
+  (filter_config_envoy_ptr as usize | 1)
+    as abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr
+}
+
+static NETWORK_DELAYED_CLOSE_TIMEOUT: std::sync::atomic::AtomicU64 =
+  std::sync::atomic::AtomicU64::new(0);
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  timeout_milliseconds: u64,
+) {
+  NETWORK_DELAYED_CLOSE_TIMEOUT.store(timeout_milliseconds, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn test_network_filter_set_delayed_close_timeout() {
+  let mut envoy_filter = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  envoy_filter.set_delayed_close_timeout(std::time::Duration::from_millis(1500));
+  assert_eq!(
+    NETWORK_DELAYED_CLOSE_TIMEOUT.load(std::sync::atomic::Ordering::SeqCst),
+    1500
+  );
+  envoy_filter.set_delayed_close_timeout(std::time::Duration::MAX);
+  assert_eq!(
+    NETWORK_DELAYED_CLOSE_TIMEOUT.load(std::sync::atomic::Ordering::SeqCst),
+    u64::MAX
+  );
+}
+
+#[test]
+fn test_network_filter_config_register_http_filter_host() {
+  let mut config = EnvoyNetworkFilterConfigImpl::new(0x1000 as *mut std::ffi::c_void);
+  assert_eq!(config.register_http_filter_host() as usize, 0x1001);
+}
+
 #[test]
 fn test_listener_filter_config_get_load_shed_point() {
   let config = EnvoyListenerFilterConfigImpl::new(load_shed_point_filter_config(

@@ -56,6 +56,19 @@ envoy_cc_library(
 )
 
 envoy_cc_library(
+    name = "hosted_http_filter_lib",
+    srcs = ["hosted_http_filter.cc"],
+    hdrs = ["hosted_http_filter.h"],
+    deps = [
+        ":dynamic_modules_lib",
+        "//source/common/common:logger_lib",
+        "//source/extensions/dynamic_modules/abi",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+envoy_cc_library(
     name = "metric_registry",
     hdrs = ["metric_registry.h"],
     deps = [
