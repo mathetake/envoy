@@ -5,10 +5,12 @@
 #include <string>
 
 #include "envoy/access_log/access_log.h"
+#include "envoy/event/deferred_deletable.h"
 #include "envoy/event/timer.h"
 #include "envoy/http/async_client.h"
 #include "envoy/network/connection.h"
 #include "envoy/network/filter.h"
+#include "envoy/tcp/conn_pool.h"
 
 #include "source/common/common/logger.h"
 #include "source/extensions/dynamic_modules/dynamic_modules.h"
@@ -151,6 +153,38 @@ public:
   envoy_dynamic_module_type_http_callout_init_result
   sendHttpCallout(uint64_t* callout_id_out, absl::string_view cluster_name,
                   Http::RequestMessagePtr&& message, uint64_t timeout_milliseconds);
+
+  /**
+   * Gets a connection to a host of the cluster from its TCP connection pool. See
+   * envoy_dynamic_module_callback_network_filter_upstream_connect.
+   */
+  envoy_dynamic_module_type_network_filter_upstream_connect_result
+  upstreamConnect(absl::string_view cluster_name, uint64_t& connection_id_out,
+                  envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
+
+  /**
+   * Writes to a ready upstream connection. Returns false if the connection is not ready or unknown.
+   */
+  bool upstreamWrite(uint64_t connection_id, Buffer::Instance& data, bool end_stream);
+
+  /**
+   * Returns a ready upstream connection to the pool. Returns false if it is not ready or unknown.
+   */
+  bool upstreamRelease(uint64_t connection_id);
+
+  /**
+   * Closes a ready upstream connection or cancels a pending one. Returns false if it is unknown.
+   */
+  bool upstreamClose(uint64_t connection_id);
+
+  /**
+   * Disables or enables reading from a ready upstream connection. Returns false if the connection is
+   * not ready or unknown.
+   */
+  bool upstreamReadDisable(uint64_t connection_id, bool disable);
+
+  // Test-only accessor for the number of upstream connections the module holds.
+  size_t upstreamConnectionCountForTest() const { return upstream_connections_.size(); }
 
   /**
    * Store an integer socket option for the current connection and Surface it back to modules.
@@ -310,6 +344,62 @@ private:
 
   absl::flat_hash_map<uint64_t, std::unique_ptr<DynamicModuleNetworkFilter::HttpCalloutCallback>>
       http_callouts_;
+
+  /**
+   * An upstream connection the module got from a cluster's TCP connection pool, pending or ready.
+   * It is deferred-deleted, so it can outlive the filter; detach() stops it from using the filter.
+   */
+  class UpstreamConnection : public Tcp::ConnectionPool::Callbacks,
+                             public Tcp::ConnectionPool::UpstreamCallbacks,
+                             public Event::DeferredDeletable {
+  public:
+    UpstreamConnection(DynamicModuleNetworkFilter& filter, uint64_t id)
+        : filter_(&filter), id_(id) {}
+
+    // Tcp::ConnectionPool::Callbacks
+    void onPoolFailure(ConnectionPool::PoolFailureReason reason,
+                       absl::string_view transport_failure_reason,
+                       Upstream::HostDescriptionConstSharedPtr host) override;
+    void onPoolReady(Tcp::ConnectionPool::ConnectionDataPtr&& conn_data,
+                     Upstream::HostDescriptionConstSharedPtr host) override;
+
+    // Tcp::ConnectionPool::UpstreamCallbacks
+    void onUpstreamData(Buffer::Instance& data, bool end_stream) override;
+    void onEvent(Network::ConnectionEvent event) override;
+    void onAboveWriteBufferHighWatermark() override {}
+    void onBelowWriteBufferLowWatermark() override {}
+
+    bool ready() const { return conn_data_ != nullptr; }
+    // Cancels a pending connection or closes a ready one, without telling the module.
+    void closeQuietly();
+    // Returns a ready connection to the pool, undoing the read disables of the module.
+    void release();
+    bool readDisable(bool disable);
+    void write(Buffer::Instance& data, bool end_stream);
+
+    // Set while the pool runs inside newConnection, when the module must not be called back.
+    bool connecting_inline_ = false;
+    std::optional<ConnectionPool::PoolFailureReason> inline_failure_;
+    Tcp::ConnectionPool::Cancellable* handle_ = nullptr;
+
+  private:
+    // Null once the module no longer owns the connection.
+    DynamicModuleNetworkFilter* filter_;
+    const uint64_t id_;
+    Tcp::ConnectionPool::ConnectionDataPtr conn_data_;
+    uint32_t read_disable_count_ = 0;
+  };
+
+  // Removes the upstream connection from the filter and defers its deletion, since it may be on the
+  // stack.
+  void removeUpstreamConnection(uint64_t connection_id);
+
+  // Calls an upstream hook from a later callback, since the pool can report failures and closes
+  // during a cluster update.
+  void postUpstreamHook(std::function<void(DynamicModuleNetworkFilter&)> hook);
+
+  uint64_t next_upstream_connection_id_ = 1; // 0 is reserved as an invalid id.
+  absl::flat_hash_map<uint64_t, std::unique_ptr<UpstreamConnection>> upstream_connections_;
 
   struct StoredSocketOption {
     int64_t level;

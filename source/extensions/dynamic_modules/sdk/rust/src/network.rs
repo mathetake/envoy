@@ -222,6 +222,59 @@ pub trait NetworkFilter<ENF: EnvoyNetworkFilter> {
   /// A typical implementation would call `envoy_filter.read_disable(false)` to resume reading
   /// from the downstream connection.
   fn on_below_write_buffer_low_watermark(&mut self, _envoy_filter: &mut ENF) {}
+
+  /// This is called when an upstream connection that [`EnvoyNetworkFilter::upstream_connect`]
+  /// returned as [`UpstreamConnectResult::Pending`] is ready.
+  fn on_upstream_ready(&mut self, _envoy_filter: &mut ENF, _connection_id: u64) {}
+
+  /// This is called when the connection pool fails to provide an upstream connection that
+  /// [`EnvoyNetworkFilter::upstream_connect`] returned as [`UpstreamConnectResult::Pending`]. The
+  /// connection ID is no longer valid.
+  fn on_upstream_failure(
+    &mut self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+  ) {
+  }
+
+  /// This is called when data is read from an upstream connection. Envoy drains the data when
+  /// this returns.
+  fn on_upstream_data(
+    &mut self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _data: Vec<EnvoyBuffer>,
+    _end_stream: bool,
+  ) {
+  }
+
+  /// This is called when an upstream connection closes, unless the module closed or released it.
+  /// The connection ID is no longer valid.
+  fn on_upstream_close(
+    &mut self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _event: abi::envoy_dynamic_module_type_network_connection_event,
+  ) {
+  }
+}
+
+/// The result of [`EnvoyNetworkFilter::upstream_connect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamConnectResult {
+  /// The connection with this ID is ready to use. [`NetworkFilter::on_upstream_ready`] is not
+  /// called for it.
+  Ready(u64),
+  /// The connection with this ID is being established. [`NetworkFilter::on_upstream_ready`] or
+  /// [`NetworkFilter::on_upstream_failure`] follows.
+  Pending(u64),
+  /// There is no cluster with the given name.
+  ClusterNotFound,
+  /// The cluster has no host to connect to.
+  NoHealthyUpstream,
+  /// The connection pool failed right away. [`NetworkFilter::on_upstream_failure`] is not called.
+  Failed(abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason),
 }
 
 /// The trait that represents the Envoy network filter.
@@ -491,6 +544,29 @@ pub trait EnvoyNetworkFilter {
     abi::envoy_dynamic_module_type_http_callout_init_result,
     u64, // callout handle
   );
+
+  /// Get a connection to a host of the cluster from the cluster's TCP connection pool. It may be
+  /// a new connection or one released to the pool for reuse. The filter owns it until it is
+  /// closed with [`EnvoyNetworkFilter::upstream_close`], released with
+  /// [`EnvoyNetworkFilter::upstream_release`], or the filter is destroyed, which closes it.
+  fn upstream_connect<'a>(&mut self, cluster_name: &'a str) -> UpstreamConnectResult;
+
+  /// Write data to a ready upstream connection. `end_stream` closes the connection once the data
+  /// is written. Returns false if the connection is not ready or unknown.
+  fn upstream_write<'a>(&mut self, connection_id: u64, data: &'a [u8], end_stream: bool) -> bool;
+
+  /// Return a ready, idle upstream connection to the pool for reuse. No hook is called for it
+  /// again. Returns false if the connection is not ready or unknown.
+  fn upstream_release(&mut self, connection_id: u64) -> bool;
+
+  /// Close a ready upstream connection without flushing, or cancel a pending one. No hook is
+  /// called for it again. Returns false if the connection is unknown.
+  fn upstream_close(&mut self, connection_id: u64) -> bool;
+
+  /// Disable or enable reading from a ready upstream connection. Calls nest: each disable needs a
+  /// matching enable. Returns false if the connection is not ready or unknown, or on an enable
+  /// without a disable.
+  fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool;
 
   /// Increment the counter with the given id.
   fn increment_counter(
@@ -1825,6 +1901,61 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     (result, callout_id)
   }
 
+  fn upstream_connect(&mut self, cluster_name: &str) -> UpstreamConnectResult {
+    use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
+    let mut connection_id: u64 = 0;
+    let mut reason =
+      abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason::LocalConnectionFailure;
+    let result = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_connect(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        &mut connection_id,
+        &mut reason,
+      )
+    };
+    match result {
+      R::Ready => UpstreamConnectResult::Ready(connection_id),
+      R::Pending => UpstreamConnectResult::Pending(connection_id),
+      R::ClusterNotFound => UpstreamConnectResult::ClusterNotFound,
+      R::NoHealthyUpstream => UpstreamConnectResult::NoHealthyUpstream,
+      R::Failed => UpstreamConnectResult::Failed(reason),
+    }
+  }
+
+  fn upstream_write(&mut self, connection_id: u64, data: &[u8], end_stream: bool) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_write(
+        self.raw,
+        connection_id,
+        bytes_to_module_buffer(data),
+        end_stream,
+      )
+    }
+  }
+
+  fn upstream_release(&mut self, connection_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_release(self.raw, connection_id)
+    }
+  }
+
+  fn upstream_close(&mut self, connection_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_close(self.raw, connection_id)
+    }
+  }
+
+  fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+        self.raw,
+        connection_id,
+        disable,
+      )
+    }
+  }
+
   fn increment_counter(
     &self,
     id: EnvoyCounterId,
@@ -2419,5 +2550,71 @@ ffi_export! {
     let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
     let filter = unsafe { &mut *filter };
     filter.on_below_write_buffer_low_watermark(&mut EnvoyNetworkFilterImpl::new(envoy_ptr));
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_ready(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+  ) {
+    let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &mut *filter };
+    filter.on_upstream_ready(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id);
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_failure(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+  ) {
+    let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &mut *filter };
+    filter.on_upstream_failure(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id, reason);
+  }
+}
+
+ffi_export! {
+  /// # Safety
+  /// Caller must ensure `chunks` points to `chunks_size` valid buffers that live for the duration
+  /// of this call.
+  unsafe fn envoy_dynamic_module_on_network_filter_upstream_data(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    chunks: *const abi::envoy_dynamic_module_type_envoy_buffer,
+    chunks_size: usize,
+    end_stream: bool,
+  ) {
+    let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &mut *filter };
+    let chunks = unsafe { crate::ffi_helpers::slice_from_raw_or_empty(chunks, chunks_size) };
+    let data: Vec<EnvoyBuffer> = chunks
+      .iter()
+      .map(|c| unsafe { EnvoyBuffer::new_from_raw(c.ptr as *const _, c.length) })
+      .collect();
+    filter.on_upstream_data(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+      data,
+      end_stream,
+    );
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_close(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    event: abi::envoy_dynamic_module_type_network_connection_event,
+  ) {
+    let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &mut *filter };
+    filter.on_upstream_close(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id, event);
   }
 }

@@ -829,6 +829,342 @@ TEST_F(DynamicModuleNetworkFilterTest, HttpCalloutInlineSuccessDoesNotReenterMod
       }));
 }
 
+MATCHER_P(BufferIs, expected, "") { return arg.toString() == expected; }
+
+// Records the upstream hooks, which the tests install on the config of the no-op module.
+std::vector<std::string>& upstreamHookCalls() {
+  static std::vector<std::string> calls;
+  return calls;
+}
+
+// Runs inside on_upstream_data, as a module calling back into Envoy would.
+std::function<void(void*, uint64_t)>& upstreamDataAction() {
+  static std::function<void(void*, uint64_t)> action;
+  return action;
+}
+
+class DynamicModuleNetworkFilterUpstreamTest : public DynamicModuleNetworkFilterTest {
+public:
+  void SetUp() override {
+    DynamicModuleNetworkFilterTest::SetUp();
+    upstreamHookCalls().clear();
+    upstreamDataAction() = nullptr;
+    filter_config_->on_network_filter_upstream_ready_ = [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id) {
+      upstreamHookCalls().push_back(absl::StrCat("ready ", id));
+    };
+    filter_config_->on_network_filter_upstream_failure_ =
+        [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id,
+           envoy_dynamic_module_type_network_filter_upstream_failure_reason reason) {
+          upstreamHookCalls().push_back(absl::StrCat("failure ", id, " ", reason));
+        };
+    filter_config_->on_network_filter_upstream_data_ =
+        [](void* filter_envoy_ptr, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id,
+           envoy_dynamic_module_type_envoy_buffer* chunks, size_t chunks_size, bool end_stream) {
+          std::string data;
+          for (size_t i = 0; i < chunks_size; ++i) {
+            data.append(chunks[i].ptr, chunks[i].length);
+          }
+          upstreamHookCalls().push_back(absl::StrCat("data ", id, " ", data, " ", end_stream));
+          if (upstreamDataAction()) {
+            upstreamDataAction()(filter_envoy_ptr, id);
+          }
+        };
+    filter_config_->on_network_filter_upstream_close_ =
+        [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id,
+           envoy_dynamic_module_type_network_connection_event event) {
+          upstreamHookCalls().push_back(absl::StrCat("close ", id, " ", event));
+        };
+    ON_CALL(cluster_manager_, getThreadLocalCluster(absl::string_view{"backend"}))
+        .WillByDefault(testing::Return(&cluster_));
+    filter_ = std::make_shared<DynamicModuleNetworkFilter>(filter_config_);
+    filter_->initializeReadFilterCallbacks(read_callbacks_);
+  }
+
+  // Deletes the deferred-deleted upstream connections while the pool they return to still exists.
+  void TearDown() override {
+    filter_.reset();
+    worker_thread_dispatcher_.to_delete_.clear();
+  }
+
+  envoy_dynamic_module_type_network_filter_upstream_connect_result
+  connect(uint64_t& id,
+          envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason,
+          absl::string_view cluster = "backend") {
+    return envoy_dynamic_module_callback_network_filter_upstream_connect(
+        filter_.get(), {cluster.data(), cluster.size()}, &id, &reason);
+  }
+
+  // Connects and makes the pool provide the connection later.
+  uint64_t connectReady() {
+    uint64_t id = 0;
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+    EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+              connect(id, reason));
+    EXPECT_CALL(*cluster_.tcp_conn_pool_.connection_data_, addUpstreamCallbacks(testing::_))
+        .WillOnce(SaveArgAddress(&upstream_callbacks_));
+    cluster_.tcp_conn_pool_.poolReady(upstream_connection_);
+    return id;
+  }
+
+  bool write(uint64_t id, absl::string_view data, bool end_stream = false) {
+    return envoy_dynamic_module_callback_network_filter_upstream_write(
+        filter_.get(), id, {data.data(), data.size()}, end_stream);
+  }
+  bool release(uint64_t id) {
+    return envoy_dynamic_module_callback_network_filter_upstream_release(filter_.get(), id);
+  }
+  bool close(uint64_t id) {
+    return envoy_dynamic_module_callback_network_filter_upstream_close(filter_.get(), id);
+  }
+  bool readDisable(uint64_t id, bool disable) {
+    return envoy_dynamic_module_callback_network_filter_upstream_read_disable(filter_.get(), id,
+                                                                             disable);
+  }
+
+  NiceMock<Upstream::MockThreadLocalCluster> cluster_;
+  NiceMock<Network::MockClientConnection> upstream_connection_;
+  Tcp::ConnectionPool::UpstreamCallbacks* upstream_callbacks_ = nullptr;
+  std::shared_ptr<DynamicModuleNetworkFilter> filter_;
+};
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, UnknownClusterAndNoHosts) {
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound,
+            connect(id, reason, "missing"));
+  EXPECT_CALL(cluster_, tcpConnPool(_, testing::_)).WillOnce(testing::Return(std::nullopt));
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream,
+            connect(id, reason));
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, PendingConnectionBecomesReady) {
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  EXPECT_EQ(1, id);
+  // Nothing but a close works before the connection is ready.
+  EXPECT_FALSE(write(id, "GET"));
+  EXPECT_FALSE(readDisable(id, true));
+  EXPECT_FALSE(release(id));
+  EXPECT_TRUE(upstreamHookCalls().empty());
+
+  EXPECT_CALL(*cluster_.tcp_conn_pool_.connection_data_, addUpstreamCallbacks(testing::_))
+      .WillOnce(SaveArgAddress(&upstream_callbacks_));
+  cluster_.tcp_conn_pool_.poolReady(upstream_connection_);
+  EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre("ready 1"));
+
+  EXPECT_CALL(upstream_connection_, write(BufferIs("GET"), false));
+  EXPECT_TRUE(write(id, "GET"));
+  EXPECT_CALL(upstream_connection_, write(BufferIs(""), true));
+  EXPECT_TRUE(write(id, "", true));
+
+  Buffer::OwnedImpl response("HTTP/1.1 200 OK\r\n");
+  upstream_callbacks_->onUpstreamData(response, false);
+  EXPECT_EQ(0, response.length());
+  EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre("ready 1", "data 1 HTTP/1.1 200 OK\r\n 0"));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, ReleaseUndoesReadDisables) {
+  const uint64_t id = connectReady();
+  EXPECT_FALSE(readDisable(id, false));
+  EXPECT_CALL(upstream_connection_, readDisable(true)).Times(2);
+  EXPECT_TRUE(readDisable(id, true));
+  EXPECT_TRUE(readDisable(id, true));
+  EXPECT_CALL(upstream_connection_, readDisable(false));
+  EXPECT_TRUE(readDisable(id, false));
+
+  testing::InSequence s;
+  EXPECT_CALL(upstream_connection_, readDisable(false));
+  EXPECT_CALL(cluster_.tcp_conn_pool_, released(testing::Ref(upstream_connection_)));
+  EXPECT_TRUE(release(id));
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+  EXPECT_FALSE(release(id));
+  EXPECT_FALSE(write(id, "GET"));
+  EXPECT_FALSE(close(id));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, InlineReady) {
+  EXPECT_CALL(cluster_.tcp_conn_pool_, newConnection(testing::_))
+      .WillOnce([this](Tcp::ConnectionPool::Callbacks& callbacks) {
+        cluster_.tcp_conn_pool_.newConnectionImpl(callbacks);
+        cluster_.tcp_conn_pool_.poolReady(upstream_connection_);
+        return nullptr;
+      });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Ready,
+            connect(id, reason));
+  EXPECT_EQ(1, id);
+  EXPECT_TRUE(upstreamHookCalls().empty());
+  EXPECT_CALL(upstream_connection_, write(BufferIs("GET"), false));
+  EXPECT_TRUE(write(id, "GET"));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, InlineFailure) {
+  EXPECT_CALL(cluster_.tcp_conn_pool_, newConnection(testing::_))
+      .WillOnce([this](Tcp::ConnectionPool::Callbacks& callbacks) {
+        cluster_.tcp_conn_pool_.newConnectionImpl(callbacks);
+        cluster_.tcp_conn_pool_.poolFailure(ConnectionPool::PoolFailureReason::Overflow);
+        return nullptr;
+      });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed,
+            connect(id, reason));
+  EXPECT_EQ(0, id);
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_failure_reason_Overflow, reason);
+  EXPECT_TRUE(upstreamHookCalls().empty());
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+}
+
+// A pool that returns no handle without calling back is treated as a local failure.
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, NoHandleWithoutCallback) {
+  EXPECT_CALL(cluster_.tcp_conn_pool_, newConnection(testing::_)).WillOnce(testing::Return(nullptr));
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed,
+            connect(id, reason));
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_failure_reason_LocalConnectionFailure,
+            reason);
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, FailureIsReportedFromAPostedCallback) {
+  const std::vector<std::pair<ConnectionPool::PoolFailureReason, std::string>> reasons = {
+      {ConnectionPool::PoolFailureReason::Overflow, "failure 1 0"},
+      {ConnectionPool::PoolFailureReason::LocalConnectionFailure, "failure 2 1"},
+      {ConnectionPool::PoolFailureReason::RemoteConnectionFailure, "failure 3 2"},
+      {ConnectionPool::PoolFailureReason::Timeout, "failure 4 3"},
+  };
+  for (const auto& [pool_reason, expected] : reasons) {
+    upstreamHookCalls().clear();
+    uint64_t id = 0;
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+    EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+              connect(id, reason));
+    Event::PostCb posted;
+    EXPECT_CALL(worker_thread_dispatcher_, post(testing::_)).WillOnce([&](Event::PostCb cb) {
+      posted = std::move(cb);
+    });
+    cluster_.tcp_conn_pool_.poolFailure(pool_reason);
+    EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+    EXPECT_FALSE(close(id));
+    EXPECT_TRUE(upstreamHookCalls().empty());
+    posted();
+    EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre(expected));
+  }
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, PostedHookIsDroppedAfterTheFilterIsGone) {
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  Event::PostCb posted;
+  EXPECT_CALL(worker_thread_dispatcher_, post(testing::_)).WillOnce([&](Event::PostCb cb) {
+    posted = std::move(cb);
+  });
+  cluster_.tcp_conn_pool_.poolFailure(ConnectionPool::PoolFailureReason::Timeout);
+  filter_.reset();
+  posted();
+  EXPECT_TRUE(upstreamHookCalls().empty());
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, RemoteCloseIsReportedFromAPostedCallback) {
+  const uint64_t id = connectReady();
+  upstream_callbacks_->onEvent(Network::ConnectionEvent::Connected);
+  EXPECT_EQ(1, filter_->upstreamConnectionCountForTest());
+
+  Event::PostCb posted;
+  EXPECT_CALL(worker_thread_dispatcher_, post(testing::_)).WillOnce([&](Event::PostCb cb) {
+    posted = std::move(cb);
+  });
+  upstream_callbacks_->onEvent(Network::ConnectionEvent::RemoteClose);
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+  EXPECT_FALSE(write(id, "GET"));
+  posted();
+  EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre("ready 1", "close 1 0"));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, ModuleCloseIsQuiet) {
+  const uint64_t id = connectReady();
+  EXPECT_CALL(upstream_connection_, close(Network::ConnectionCloseType::NoFlush))
+      .WillOnce([this](Network::ConnectionCloseType) {
+        upstream_callbacks_->onEvent(Network::ConnectionEvent::LocalClose);
+      });
+  EXPECT_TRUE(close(id));
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+  // Data still buffered on the connection is drained without a hook.
+  Buffer::OwnedImpl late("late");
+  upstream_callbacks_->onUpstreamData(late, false);
+  EXPECT_EQ(0, late.length());
+  EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre("ready 1"));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, ModuleCancelsAPendingConnection) {
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  EXPECT_CALL(cluster_.tcp_conn_pool_.handles_.front(),
+              cancel(ConnectionPool::CancelPolicy::Default));
+  EXPECT_TRUE(close(id));
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, ReleaseInsideTheDataHook) {
+  const uint64_t id = connectReady();
+  upstreamDataAction() = [](void* filter_envoy_ptr, uint64_t id) {
+    EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_release(filter_envoy_ptr, id));
+  };
+  EXPECT_CALL(cluster_.tcp_conn_pool_, released(testing::Ref(upstream_connection_)));
+  Buffer::OwnedImpl response("HTTP/1.1 204 No Content\r\n\r\n");
+  upstream_callbacks_->onUpstreamData(response, false);
+  EXPECT_EQ(0, response.length());
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+  EXPECT_FALSE(write(id, "GET"));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, DestroyClosesConnectionsQuietly) {
+  const uint64_t ready_id = connectReady();
+  uint64_t pending_id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(pending_id, reason));
+  EXPECT_NE(ready_id, pending_id);
+  EXPECT_CALL(cluster_.tcp_conn_pool_.handles_.front(),
+              cancel(ConnectionPool::CancelPolicy::Default));
+  EXPECT_CALL(upstream_connection_, close(Network::ConnectionCloseType::NoFlush))
+      .WillOnce([this](Network::ConnectionCloseType) {
+        upstream_callbacks_->onEvent(Network::ConnectionEvent::LocalClose);
+      });
+  filter_.reset();
+  EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre("ready 1"));
+}
+
+// The no-op module implements none of the upstream hooks.
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, HooksAreOptional) {
+  filter_config_->on_network_filter_upstream_ready_ = nullptr;
+  filter_config_->on_network_filter_upstream_failure_ = nullptr;
+  filter_config_->on_network_filter_upstream_data_ = nullptr;
+  filter_config_->on_network_filter_upstream_close_ = nullptr;
+  connectReady();
+  Buffer::OwnedImpl data("data");
+  upstream_callbacks_->onUpstreamData(data, true);
+  EXPECT_EQ(0, data.length());
+  upstream_callbacks_->onEvent(Network::ConnectionEvent::RemoteClose);
+
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  cluster_.tcp_conn_pool_.poolFailure(ConnectionPool::PoolFailureReason::Timeout);
+  EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+  EXPECT_TRUE(upstreamHookCalls().empty());
+}
+
 class DynamicModuleNetworkFilterLanguageTest : public DynamicModuleNetworkFilterTest,
                                                public testing::WithParamInterface<std::string> {};
 

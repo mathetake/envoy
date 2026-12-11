@@ -99,6 +99,16 @@ absl::StatusOr<DynamicModuleNetworkFilterConfigSharedPtr> newDynamicModuleNetwor
       dynamic_module->getFunctionPointer<OnNetworkFilterBelowWriteBufferLowWatermarkType>(
           "envoy_dynamic_module_on_network_filter_below_write_buffer_low_watermark");
 
+  // Optional: modules that don't use upstream connections don't need to implement these.
+  auto on_upstream_ready = dynamic_module->getFunctionPointer<OnNetworkFilterUpstreamReadyType>(
+      "envoy_dynamic_module_on_network_filter_upstream_ready");
+  auto on_upstream_failure = dynamic_module->getFunctionPointer<OnNetworkFilterUpstreamFailureType>(
+      "envoy_dynamic_module_on_network_filter_upstream_failure");
+  auto on_upstream_data = dynamic_module->getFunctionPointer<OnNetworkFilterUpstreamDataType>(
+      "envoy_dynamic_module_on_network_filter_upstream_data");
+  auto on_upstream_close = dynamic_module->getFunctionPointer<OnNetworkFilterUpstreamCloseType>(
+      "envoy_dynamic_module_on_network_filter_upstream_close");
+
   auto config = std::make_shared<DynamicModuleNetworkFilterConfig>(
       filter_name, filter_config, metrics_namespace, std::move(dynamic_module), cluster_manager,
       stats_scope, main_thread_dispatcher, load_shed_point_provider);
@@ -124,6 +134,14 @@ absl::StatusOr<DynamicModuleNetworkFilterConfigSharedPtr> newDynamicModuleNetwor
   config->on_network_filter_below_write_buffer_low_watermark_ =
       on_below_write_buffer_low_watermark.ok() ? on_below_write_buffer_low_watermark.value()
                                                : nullptr;
+  config->on_network_filter_upstream_ready_ =
+      on_upstream_ready.ok() ? on_upstream_ready.value() : nullptr;
+  config->on_network_filter_upstream_failure_ =
+      on_upstream_failure.ok() ? on_upstream_failure.value() : nullptr;
+  config->on_network_filter_upstream_data_ =
+      on_upstream_data.ok() ? on_upstream_data.value() : nullptr;
+  config->on_network_filter_upstream_close_ =
+      on_upstream_close.ok() ? on_upstream_close.value() : nullptr;
 
   // Create the in-module configuration.
   envoy_dynamic_module_type_envoy_buffer name_buffer = {const_cast<char*>(filter_name.data()),

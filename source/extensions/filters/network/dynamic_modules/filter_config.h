@@ -38,6 +38,14 @@ using OnNetworkFilterAboveWriteBufferHighWatermarkType =
     decltype(&envoy_dynamic_module_on_network_filter_above_write_buffer_high_watermark);
 using OnNetworkFilterBelowWriteBufferLowWatermarkType =
     decltype(&envoy_dynamic_module_on_network_filter_below_write_buffer_low_watermark);
+using OnNetworkFilterUpstreamReadyType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_ready);
+using OnNetworkFilterUpstreamFailureType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_failure);
+using OnNetworkFilterUpstreamDataType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_data);
+using OnNetworkFilterUpstreamCloseType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_close);
 
 // The default custom stat namespace which prepends all user-defined metrics.
 // Note that the prefix is removed from the final output of ``/stats`` endpoints.
@@ -109,6 +117,11 @@ public:
       on_network_filter_above_write_buffer_high_watermark_ = nullptr;
   OnNetworkFilterBelowWriteBufferLowWatermarkType
       on_network_filter_below_write_buffer_low_watermark_ = nullptr;
+  // Optional: modules that don't use upstream connections don't need to implement these.
+  OnNetworkFilterUpstreamReadyType on_network_filter_upstream_ready_ = nullptr;
+  OnNetworkFilterUpstreamFailureType on_network_filter_upstream_failure_ = nullptr;
+  OnNetworkFilterUpstreamDataType on_network_filter_upstream_data_ = nullptr;
+  OnNetworkFilterUpstreamCloseType on_network_filter_upstream_close_ = nullptr;
 
   Envoy::Upstream::ClusterManager& cluster_manager_;
 

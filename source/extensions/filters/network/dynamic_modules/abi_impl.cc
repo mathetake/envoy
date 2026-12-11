@@ -812,6 +812,44 @@ envoy_dynamic_module_callback_network_filter_http_callout(
                                  std::move(message), timeout_milliseconds);
 }
 
+envoy_dynamic_module_type_network_filter_upstream_connect_result
+envoy_dynamic_module_callback_network_filter_upstream_connect(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name, uint64_t* connection_id_out,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter->upstreamConnect(absl::string_view(cluster_name.ptr, cluster_name.length),
+                                 *connection_id_out, *failure_reason_out);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_write(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer data, bool end_stream) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Buffer::OwnedImpl buffer;
+  if (data.ptr != nullptr && data.length > 0) {
+    buffer.add(data.ptr, data.length);
+  }
+  return filter->upstreamWrite(connection_id, buffer, end_stream);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_release(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->upstreamRelease(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->upstreamClose(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    bool disable) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamReadDisable(connection_id, disable);
+}
+
 namespace {
 
 Network::UpstreamSocketOptionsFilterState*

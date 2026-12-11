@@ -1,6 +1,10 @@
 #include "source/extensions/filters/network/dynamic_modules/filter.h"
 
+#include "envoy/upstream/thread_local_cluster.h"
+
 #include "source/common/stream_info/stream_id_provider_impl.h"
+
+#include "absl/container/inlined_vector.h"
 
 namespace Envoy {
 namespace Extensions {
@@ -35,6 +39,21 @@ toAbiConnectionEvent(Network::ConnectionEvent event) {
   return envoy_dynamic_module_type_network_connection_event_LocalClose;
 }
 
+envoy_dynamic_module_type_network_filter_upstream_failure_reason
+toAbiFailureReason(ConnectionPool::PoolFailureReason reason) {
+  switch (reason) {
+  case ConnectionPool::PoolFailureReason::Overflow:
+    return envoy_dynamic_module_type_network_filter_upstream_failure_reason_Overflow;
+  case ConnectionPool::PoolFailureReason::LocalConnectionFailure:
+    return envoy_dynamic_module_type_network_filter_upstream_failure_reason_LocalConnectionFailure;
+  case ConnectionPool::PoolFailureReason::RemoteConnectionFailure:
+    return envoy_dynamic_module_type_network_filter_upstream_failure_reason_RemoteConnectionFailure;
+  case ConnectionPool::PoolFailureReason::Timeout:
+    return envoy_dynamic_module_type_network_filter_upstream_failure_reason_Timeout;
+  }
+  return envoy_dynamic_module_type_network_filter_upstream_failure_reason_LocalConnectionFailure;
+}
+
 } // namespace
 
 DynamicModuleNetworkFilter::DynamicModuleNetworkFilter(
@@ -61,6 +80,12 @@ void DynamicModuleNetworkFilter::destroy() {
     }
   }
   http_callouts_.clear();
+  // Close the upstream connections before the destroy hook, so the module hears nothing more.
+  while (!upstream_connections_.empty()) {
+    const uint64_t id = upstream_connections_.begin()->first;
+    upstream_connections_.begin()->second->closeQuietly();
+    removeUpstreamConnection(id);
+  }
 
   if (in_module_filter_ != nullptr) {
     config_->on_network_filter_destroy_(in_module_filter_);
@@ -453,6 +478,216 @@ void DynamicModuleNetworkFilter::HttpCalloutCallback::onFailure(
 
   // Remove the callout from the map.
   filter->http_callouts_.erase(callout_id);
+}
+
+envoy_dynamic_module_type_network_filter_upstream_connect_result
+DynamicModuleNetworkFilter::upstreamConnect(
+    absl::string_view cluster_name, uint64_t& connection_id_out,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out) {
+  Upstream::ThreadLocalCluster* cluster =
+      config_->cluster_manager_.getThreadLocalCluster(cluster_name);
+  if (cluster == nullptr) {
+    return envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound;
+  }
+  std::optional<Upstream::TcpPoolData> pool =
+      cluster->tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+  if (!pool.has_value()) {
+    return envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream;
+  }
+  const uint64_t id = next_upstream_connection_id_++;
+  auto owned = std::make_unique<UpstreamConnection>(*this, id);
+  UpstreamConnection& upstream = *owned;
+  upstream_connections_.emplace(id, std::move(owned));
+
+  // The pool can call back before newConnection returns. The result reports that instead of a hook.
+  upstream.connecting_inline_ = true;
+  Tcp::ConnectionPool::Cancellable* handle = pool->newConnection(upstream);
+  upstream.connecting_inline_ = false;
+  if (handle == nullptr && !upstream.ready()) {
+    reason_out = toAbiFailureReason(
+        upstream.inline_failure_.value_or(ConnectionPool::PoolFailureReason::LocalConnectionFailure));
+    removeUpstreamConnection(id);
+    return envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed;
+  }
+  connection_id_out = id;
+  if (handle == nullptr) {
+    return envoy_dynamic_module_type_network_filter_upstream_connect_result_Ready;
+  }
+  upstream.handle_ = handle;
+  return envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending;
+}
+
+bool DynamicModuleNetworkFilter::upstreamWrite(uint64_t connection_id, Buffer::Instance& data,
+                                               bool end_stream) {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end() || !it->second->ready()) {
+    return false;
+  }
+  it->second->write(data, end_stream);
+  return true;
+}
+
+bool DynamicModuleNetworkFilter::upstreamRelease(uint64_t connection_id) {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end() || !it->second->ready()) {
+    return false;
+  }
+  it->second->release();
+  removeUpstreamConnection(connection_id);
+  return true;
+}
+
+bool DynamicModuleNetworkFilter::upstreamClose(uint64_t connection_id) {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end()) {
+    return false;
+  }
+  it->second->closeQuietly();
+  removeUpstreamConnection(connection_id);
+  return true;
+}
+
+bool DynamicModuleNetworkFilter::upstreamReadDisable(uint64_t connection_id, bool disable) {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end() || !it->second->ready()) {
+    return false;
+  }
+  return it->second->readDisable(disable);
+}
+
+void DynamicModuleNetworkFilter::removeUpstreamConnection(uint64_t connection_id) {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end()) {
+    return;
+  }
+  std::unique_ptr<UpstreamConnection> upstream = std::move(it->second);
+  upstream_connections_.erase(it);
+  Event::Dispatcher* dispatcher = this->dispatcher();
+  if (dispatcher != nullptr) {
+    dispatcher->deferredDelete(std::move(upstream));
+  }
+}
+
+void DynamicModuleNetworkFilter::postUpstreamHook(
+    std::function<void(DynamicModuleNetworkFilter&)> hook) {
+  dispatcher()->post([weak_filter = weak_from_this(), hook = std::move(hook)]() {
+    DynamicModuleNetworkFilterSharedPtr filter = weak_filter.lock();
+    if (filter == nullptr || filter->in_module_filter_ == nullptr) {
+      return;
+    }
+    DynamicModuleNetworkFilter::HookScope hook_scope(*filter);
+    hook(*filter);
+  });
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::onPoolFailure(
+    ConnectionPool::PoolFailureReason reason, absl::string_view,
+    Upstream::HostDescriptionConstSharedPtr) {
+  handle_ = nullptr;
+  if (connecting_inline_) {
+    inline_failure_ = reason;
+    return;
+  }
+  DynamicModuleNetworkFilter& filter = *filter_;
+  filter_ = nullptr;
+  const uint64_t id = id_;
+  const auto abi_reason = toAbiFailureReason(reason);
+  filter.removeUpstreamConnection(id);
+  filter.postUpstreamHook([id, abi_reason](DynamicModuleNetworkFilter& filter) {
+    if (filter.config_->on_network_filter_upstream_failure_ != nullptr) {
+      filter.config_->on_network_filter_upstream_failure_(filter.thisAsVoidPtr(),
+                                                          filter.in_module_filter_, id, abi_reason);
+    }
+  });
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::onPoolReady(
+    Tcp::ConnectionPool::ConnectionDataPtr&& conn_data, Upstream::HostDescriptionConstSharedPtr) {
+  handle_ = nullptr;
+  conn_data_ = std::move(conn_data);
+  conn_data_->addUpstreamCallbacks(*this);
+  if (connecting_inline_) {
+    return;
+  }
+  DynamicModuleNetworkFilter& filter = *filter_;
+  if (filter.in_module_filter_ == nullptr ||
+      filter.config_->on_network_filter_upstream_ready_ == nullptr) {
+    return;
+  }
+  HookScope hook_scope(filter);
+  filter.config_->on_network_filter_upstream_ready_(filter.thisAsVoidPtr(), filter.in_module_filter_,
+                                                    id_);
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::onUpstreamData(Buffer::Instance& data,
+                                                                    bool end_stream) {
+  if (filter_ != nullptr && filter_->in_module_filter_ != nullptr &&
+      filter_->config_->on_network_filter_upstream_data_ != nullptr) {
+    DynamicModuleNetworkFilter& filter = *filter_;
+    absl::InlinedVector<envoy_dynamic_module_type_envoy_buffer, 16> chunks;
+    for (const Buffer::RawSlice& slice : data.getRawSlices()) {
+      chunks.push_back({static_cast<char*>(slice.mem_), slice.len_});
+    }
+    HookScope hook_scope(filter);
+    filter.config_->on_network_filter_upstream_data_(filter.thisAsVoidPtr(),
+                                                     filter.in_module_filter_, id_, chunks.data(),
+                                                     chunks.size(), end_stream);
+  }
+  data.drain(data.length());
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::onEvent(Network::ConnectionEvent event) {
+  if (filter_ == nullptr || (event != Network::ConnectionEvent::RemoteClose &&
+                             event != Network::ConnectionEvent::LocalClose)) {
+    return;
+  }
+  DynamicModuleNetworkFilter& filter = *filter_;
+  filter_ = nullptr;
+  const uint64_t id = id_;
+  const auto abi_event = toAbiConnectionEvent(event);
+  filter.removeUpstreamConnection(id);
+  filter.postUpstreamHook([id, abi_event](DynamicModuleNetworkFilter& filter) {
+    if (filter.config_->on_network_filter_upstream_close_ != nullptr) {
+      filter.config_->on_network_filter_upstream_close_(filter.thisAsVoidPtr(),
+                                                        filter.in_module_filter_, id, abi_event);
+    }
+  });
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::closeQuietly() {
+  filter_ = nullptr;
+  if (handle_ != nullptr) {
+    handle_->cancel(ConnectionPool::CancelPolicy::Default);
+    handle_ = nullptr;
+  }
+  if (conn_data_ != nullptr) {
+    conn_data_->connection().close(Network::ConnectionCloseType::NoFlush);
+  }
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::release() {
+  filter_ = nullptr;
+  for (; read_disable_count_ > 0; --read_disable_count_) {
+    conn_data_->connection().readDisable(false);
+  }
+  conn_data_.reset();
+}
+
+bool DynamicModuleNetworkFilter::UpstreamConnection::readDisable(bool disable) {
+  if (disable) {
+    ++read_disable_count_;
+  } else if (read_disable_count_ == 0) {
+    return false;
+  } else {
+    --read_disable_count_;
+  }
+  conn_data_->connection().readDisable(disable);
+  return true;
+}
+
+void DynamicModuleNetworkFilter::UpstreamConnection::write(Buffer::Instance& data,
+                                                           bool end_stream) {
+  conn_data_->connection().write(data, end_stream);
 }
 
 } // namespace NetworkFilters

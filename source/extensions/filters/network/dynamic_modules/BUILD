@@ -36,6 +36,7 @@ envoy_cc_library(
     deps = [
         ":filter_config_lib",
         "//envoy/access_log:access_log_interface",
+        "//envoy/event:deferred_deletable",
         "//envoy/event:timer_interface",
         "//envoy/http:async_client_interface",
         "//envoy/http:message_interface",
@@ -43,6 +44,8 @@ envoy_cc_library(
         "//envoy/network:filter_interface",
         "//envoy/registry",
         "//envoy/router:string_accessor_interface",
+        "//envoy/tcp:conn_pool_interface",
+        "//envoy/upstream:thread_local_cluster_interface",
         "//source/common/buffer:buffer_lib",
         "//source/common/common:logger_lib",
         "//source/common/common:utility_lib",

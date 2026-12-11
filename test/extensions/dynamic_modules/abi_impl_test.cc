@@ -1854,6 +1854,17 @@ WEAK_STUB(UdpListenerFilterConfigGetLoadShedPoint,
 WEAK_STUB(NetworkFilterHttpCallout,
           envoy_dynamic_module_callback_network_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                     nullptr, 0, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterUpstreamConnect,
+          envoy_dynamic_module_callback_network_filter_upstream_connect(nullptr, {nullptr, 0},
+                                                                        nullptr, nullptr))
+WEAK_STUB(NetworkFilterUpstreamWrite, envoy_dynamic_module_callback_network_filter_upstream_write(
+                                          nullptr, 0, {nullptr, 0}, false))
+WEAK_STUB(NetworkFilterUpstreamRelease,
+          envoy_dynamic_module_callback_network_filter_upstream_release(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamClose,
+          envoy_dynamic_module_callback_network_filter_upstream_close(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamReadDisable,
+          envoy_dynamic_module_callback_network_filter_upstream_read_disable(nullptr, 0, false))
 WEAK_STUB(ListenerFilterHttpCallout,
           envoy_dynamic_module_callback_listener_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                      nullptr, 0, {nullptr, 0}, 0))
