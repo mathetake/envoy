@@ -541,6 +541,17 @@ crate.from_cargo(
 )
 use_repo(crate, "envoy_rust_crate_index")
 
+# HCM v2, an HTTP connection manager dynamic module, statically linked into its integration test.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "hcm_v2",
+    build_file = "//test/extensions/dynamic_modules/hcm_v2:hcm_v2.BUILD",
+    sha256 = "d3c60af09010e14006d63c94e31cc18aff7a403e3089638ec3140dd792257110",
+    strip_prefix = "hcmv2-460a6117aa6f664160c142f8dc581ae8be419461",
+    urls = ["https://github.com/mathetake/hcmv2/archive/460a6117aa6f664160c142f8dc581ae8be419461.tar.gz"],
+)
+
 wasm_cargo = use_extension("//bazel:extensions.bzl", "wasm_cargo")
 use_repo(
     wasm_cargo,

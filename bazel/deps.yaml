@@ -501,6 +501,16 @@ grpc-httpjson-transcoding:
   license: "Apache-2.0"
   license_url: "https://github.com/grpc-ecosystem/grpc-httpjson-transcoding/blob/{version}/LICENSE"
 
+hcm_v2:
+  project_name: "HCM v2"
+  project_desc: "HTTP connection manager dynamic module, statically linked into its integration test"
+  project_url: "https://github.com/mathetake/hcmv2"
+  release_date: "2026-12-11"
+  use_category:
+  - test_only
+  license: "Apache-2.0"
+  license_url: "https://github.com/mathetake/hcmv2/blob/{version}/LICENSE"
+
 hessian2-codec:
   project_name: "hessian2-codec"
   project_desc: "hessian2-codec is a C++ library for hessian2 codec"

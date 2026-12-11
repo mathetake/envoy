@@ -1,4 +1,5 @@
 _lua*
 _envoyGo*
 _envoy_dynamic_module_callback_*
+_envoy_dynamic_module_v2_callback_*
 _*_envoy_dynamic_module_on_*

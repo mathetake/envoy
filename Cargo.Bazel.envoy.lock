@@ -1,5 +1,5 @@
 {
-  "checksum": "e90ec3d33710f71609a514ee4eb2717be7728e514c7dba4f097daee2474afce8",
+  "checksum": "1439e87bceb6d6be1423481ec75f07fc605c8e170f0fa15d07a075f45105453d",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2624,6 +2624,49 @@
       ],
       "version": "1.4.0"
     },
+    "httparse 1.10.1": {
+      "build_script_attrs": {},
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "std"
+        ],
+        "edition": "2018",
+        "extra_deps": [
+          ":build_script_build"
+        ]
+      },
+      "library_target_name": "httparse",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "httparse",
+      "package_url": "https://github.com/seanmonstar/httparse",
+      "repository": {
+        "Http": {
+          "sha256": "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87",
+          "url": "https://static.crates.io/crates/httparse/1.10.1/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "httparse",
+            "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_build",
+            "crate_root": "build.rs"
+          }
+        }
+      ],
+      "version": "1.10.1"
+    },
     "icu_collections 2.1.1": {
       "common_attrs": {
         "deps": [
@@ -3633,31 +3676,10 @@
     "libc 0.2.183": {
       "build_script_attrs": {},
       "common_attrs": {
-        "crate_features": {
-          "common": [],
-          "selects": {
-            "aarch64-apple-darwin": [
-              "default",
-              "std"
-            ],
-            "aarch64-unknown-linux-gnu": [
-              "default",
-              "std"
-            ],
-            "wasm32-wasip1": [
-              "default",
-              "std"
-            ],
-            "x86_64-unknown-linux-gnu": [
-              "default",
-              "std"
-            ],
-            "x86_64-unknown-nixos-gnu": [
-              "default",
-              "std"
-            ]
-          }
-        },
+        "crate_features": [
+          "default",
+          "std"
+        ],
         "edition": "2021",
         "extra_deps": [
           ":build_script_build"
@@ -6728,6 +6750,32 @@
     },
     "test-programs 0.1.0": {
       "common_attrs": {
+        "deps": [
+          {
+            "id": "httparse 1.10.1",
+            "target": "httparse"
+          },
+          {
+            "id": "libc 0.2.183",
+            "target": "libc"
+          },
+          {
+            "id": "libloading 0.8.9",
+            "target": "libloading"
+          },
+          {
+            "id": "serde 1.0.228",
+            "target": "serde"
+          },
+          {
+            "id": "serde_json 1.0.149",
+            "target": "serde_json"
+          },
+          {
+            "id": "uuid 1.22.0",
+            "target": "uuid"
+          }
+        ],
         "edition": "2021"
       },
       "license": "Apache-2.0",
@@ -9669,6 +9717,9 @@
   "direct_deps": [
     "bindgen 0.73.2",
     "hickory-resolver 0.26.3",
+    "httparse 1.10.1",
+    "libc 0.2.183",
+    "libloading 0.8.9",
     "mockall 0.15.0",
     "serde 1.0.228",
     "serde_json 1.0.149",
@@ -9677,7 +9728,8 @@
     "strum_macros 0.26.4",
     "time 0.3.47",
     "tokio 1.50.0",
-    "url 2.5.8"
+    "url 2.5.8",
+    "uuid 1.22.0"
   ],
   "direct_dev_deps": [],
   "workspace_members": {
