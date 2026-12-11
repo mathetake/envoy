@@ -713,17 +713,6 @@ typedef enum envoy_dynamic_module_type_upstream_timing_event {
  */
 typedef void* envoy_dynamic_module_type_load_shed_point_envoy_ptr;
 
-/**
- * envoy_dynamic_module_type_dynamic_module_envoy_ptr is a raw pointer to a DynamicModule in Envoy,
- * which is another module that a module loaded with
- * envoy_dynamic_module_callback_dynamic_module_load.
- *
- * OWNERSHIP: The allocation is done by Envoy but the module is responsible for managing the
- * lifetime of the pointer. It must be released with
- * envoy_dynamic_module_callback_dynamic_module_release.
- */
-typedef void* envoy_dynamic_module_type_dynamic_module_envoy_ptr;
-
 // =============================================================================
 // Common Event Hooks
 // =============================================================================
@@ -840,59 +829,6 @@ uint32_t envoy_dynamic_module_callback_get_concurrency();
  */
 ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
 bool envoy_dynamic_module_callback_is_validation_mode();
-
-// ----------------------------- Module Loading -----------------------------------
-
-/**
- * envoy_dynamic_module_callback_dynamic_module_load is called by the module to load another module
- * by name, the same way Envoy loads the module of an extension whose configuration names it. The
- * module is looked up as lib<name>.so under the directory in the ENVOY_DYNAMIC_MODULES_SEARCH_PATH
- * environment variable, or as a module statically linked into Envoy. The first load of a module
- * calls its envoy_dynamic_module_on_program_init, and later loads, by Envoy or by modules, share
- * that initialization. This is useful for a module that hosts the HTTP filters of other modules.
- * See "Hosted HTTP filters".
- *
- * NOTE: This function must be called on the main thread.
- *
- * @param name is the name of the module to load.
- * @param do_not_close is the same as ``do_not_close`` of DynamicModuleConfig.
- * @param load_globally is the same as ``load_globally`` of DynamicModuleConfig.
- * @return the loaded module, or nullptr if the module cannot be loaded or its
- * envoy_dynamic_module_on_program_init fails. The reason is logged.
- */
-ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
-envoy_dynamic_module_type_dynamic_module_envoy_ptr
-envoy_dynamic_module_callback_dynamic_module_load(envoy_dynamic_module_type_module_buffer name,
-                                                  bool do_not_close, bool load_globally);
-
-/**
- * envoy_dynamic_module_callback_dynamic_module_get_symbol is called by the module to look up a
- * symbol, such as an event hook, in a module loaded with
- * envoy_dynamic_module_callback_dynamic_module_load. For a statically linked module, the module
- * name prefix of its symbols is added.
- *
- * @param module is the module returned by envoy_dynamic_module_callback_dynamic_module_load.
- * @param symbol is the name of the symbol.
- * @return the address of the symbol, or nullptr if the module does not have it. The address
- * stays valid until the module is released.
- */
-ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
-void* envoy_dynamic_module_callback_dynamic_module_get_symbol(
-    envoy_dynamic_module_type_dynamic_module_envoy_ptr module,
-    envoy_dynamic_module_type_module_buffer symbol);
-
-/**
- * envoy_dynamic_module_callback_dynamic_module_release is called by the module to release a module
- * loaded with envoy_dynamic_module_callback_dynamic_module_load. The module is unloaded once no
- * extension uses it, unless it was loaded with do_not_close.
- *
- * NOTE: This function must be called on the main thread.
- *
- * @param module is the module returned by envoy_dynamic_module_callback_dynamic_module_load.
- */
-ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
-void envoy_dynamic_module_callback_dynamic_module_release(
-    envoy_dynamic_module_type_dynamic_module_envoy_ptr module);
 
 // ----------------------------- Runtime -----------------------------------
 //
@@ -1293,66 +1229,6 @@ typedef enum envoy_dynamic_module_type_http_filter_stream_reset_reason {
   // If a local codec level refused stream reset was sent on the stream (allowing for retry).
   envoy_dynamic_module_type_http_filter_stream_reset_reason_LocalRefusedStreamReset,
 } envoy_dynamic_module_type_http_filter_stream_reset_reason;
-
-// ------------------------------ Hosted HTTP filters ------------------------------
-//
-// A module, the host, can run the HTTP filters of other modules itself, for example to implement
-// an HTTP connection manager as a network filter. The host loads the other modules with
-// envoy_dynamic_module_callback_dynamic_module_load and calls their
-// envoy_dynamic_module_on_http_filter_* event hooks directly. Those modules call the
-// envoy_dynamic_module_callback_http_* callbacks as usual, and Envoy forwards each call that
-// carries a host handle to the host.
-//
-// To do so, the host:
-//
-// 1. Gets an envoy_dynamic_module_type_http_filter_host_envoy_ptr, for example with
-//    envoy_dynamic_module_callback_network_filter_config_register_http_filter_host.
-// 2. Creates an envoy_dynamic_module_type_hosted_http_handle for each object it gives to a hosted
-//    module, and passes the address of the handle with the lowest bit set wherever Envoy would
-//    pass its own pointer. That covers the envoy_dynamic_module_type_http_filter_config_envoy_ptr
-//    and envoy_dynamic_module_type_http_filter_envoy_ptr arguments of the event hooks, and the
-//    scheduler and span pointers that the host's own callback implementations return.
-// 3. Exports an implementation for each callback it supports. Its name is the name of the
-//    callback with the "envoy_dynamic_module_callback_" prefix replaced by
-//    "envoy_dynamic_module_on_hosted_", for example
-//    envoy_dynamic_module_on_hosted_http_get_header for
-//    envoy_dynamic_module_callback_http_get_header, and its signature is that of the callback.
-//    Envoy calls it with host_obj of the handle as the first argument, on the thread the hosted
-//    module calls the callback on, and returns its result to the hosted module.
-//
-// The callbacks that are forwarded are the HTTP filter callbacks whose first parameter is an
-// envoy_dynamic_module_type_http_filter_envoy_ptr,
-// envoy_dynamic_module_type_http_filter_config_envoy_ptr,
-// envoy_dynamic_module_type_http_filter_scheduler_module_ptr,
-// envoy_dynamic_module_type_http_filter_config_scheduler_module_ptr,
-// envoy_dynamic_module_type_span_envoy_ptr or envoy_dynamic_module_type_child_span_module_ptr.
-// If the host does not export the implementation of such a callback, the callback leaves its
-// output parameters untouched and returns false, 0, nullptr,
-// envoy_dynamic_module_type_metrics_result_MetricNotFound or
-// envoy_dynamic_module_type_http_callout_init_result_CannotCreateRequest, or does nothing.
-
-/**
- * envoy_dynamic_module_type_http_filter_host_envoy_ptr is an opaque pointer that identifies the
- * callback implementations of a host module. See "Hosted HTTP filters" above.
- *
- * OWNERSHIP: Envoy owns the pointer. It stays valid until the object it was obtained from, such as
- * the network filter configuration, is destroyed.
- */
-typedef const void* envoy_dynamic_module_type_http_filter_host_envoy_ptr;
-
-/**
- * envoy_dynamic_module_type_hosted_http_handle is created by a host module for each object that
- * it gives to a hosted module in place of an Envoy pointer. See "Hosted HTTP filters" above.
- *
- * OWNERSHIP: The host module owns the handle. It must be at least 2-byte aligned and stay valid
- * as long as the hosted module may use the pointer to it.
- */
-typedef struct envoy_dynamic_module_type_hosted_http_handle {
-  // The host that implements the callbacks for this handle.
-  envoy_dynamic_module_type_http_filter_host_envoy_ptr host;
-  // The host's object, passed as the first argument to the host's callback implementations.
-  void* host_obj;
-} envoy_dynamic_module_type_hosted_http_handle;
 
 // =============================================================================
 // HTTP Filter Event Hooks
@@ -6472,23 +6348,6 @@ envoy_dynamic_module_type_load_shed_point_envoy_ptr
 envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(
     envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
     envoy_dynamic_module_type_module_buffer name);
-
-/**
- * envoy_dynamic_module_callback_network_filter_config_register_http_filter_host is called by the
- * module to host the HTTP filters of other modules in its network filters. Envoy resolves the
- * module's envoy_dynamic_module_on_hosted_* callback implementations once, and returns the host
- * to put in each envoy_dynamic_module_type_hosted_http_handle. See "Hosted HTTP filters".
- *
- * NOTE: This function must be called on the main thread. Calling it again returns the same host.
- *
- * @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
- * @return the host. It stays valid until the network filter configuration is destroyed, which
- * happens after the destroy hooks of its filters and of its in-module configuration return.
- */
-ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
-envoy_dynamic_module_type_http_filter_host_envoy_ptr
-envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
-    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr);
 
 // --------------------- Network Filter Callbacks - Misc ---------------
 

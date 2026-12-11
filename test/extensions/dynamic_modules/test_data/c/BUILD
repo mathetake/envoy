@@ -40,8 +40,6 @@ test_program(name = "no_op_no_optional_abi")
 
 test_program(name = "network_no_op")
 
-test_program(name = "hosted_http_filter_host")
-
 test_program(name = "network_config_new_fail")
 
 test_program(name = "network_filter_new_fail")

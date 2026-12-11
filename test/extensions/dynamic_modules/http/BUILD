@@ -143,31 +143,6 @@ envoy_extension_cc_dyn_module_test(
 )
 
 envoy_extension_cc_test(
-    name = "hosted_http_filter_test",
-    srcs = ["hosted_http_filter_test.cc"],
-    data = [
-        "//source/extensions/dynamic_modules/abi:abi.h",
-        "//test/extensions/dynamic_modules/test_data/c:hosted_http_filter_host",
-    ],
-    extension_names = ["envoy.filters.http.dynamic_modules"],
-    rbe_pool = {
-        "default": {"build": "linux_x64_small"},
-        "coverage": {
-            "build": "linux_x64_small",
-            "link": "linux_x64_small",
-        },
-    },
-    deps = [
-        "//source/extensions/dynamic_modules:abi_impl",
-        "//source/extensions/dynamic_modules:hosted_http_filter_lib",
-        "//source/extensions/filters/http/dynamic_modules:abi_impl",
-        "//test/extensions/dynamic_modules:util",
-        "//test/test_common:environment_lib",
-        "//test/test_common:logging_lib",
-    ],
-)
-
-envoy_extension_cc_test(
     name = "abi_impl_test",
     srcs = ["abi_impl_test.cc"],
     data = [

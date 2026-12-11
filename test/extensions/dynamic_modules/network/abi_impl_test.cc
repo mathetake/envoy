@@ -3189,47 +3189,6 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetLoadShedPointWithoutProvide
                          filter_config_.get(), {name.data(), name.size()}));
 }
 
-TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, RegisterHttpFilterHostReturnsSameHost) {
-  auto host = envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
-      filter_config_.get());
-  ASSERT_NE(host, nullptr);
-  EXPECT_EQ(host, envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
-                      filter_config_.get()));
-  // network_no_op implements none of the hosted HTTP filter callbacks.
-  EXPECT_EQ(static_cast<const HostedHttpFilterHost*>(host)->implementedCount(), 0);
-}
-
-TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, RegisterHttpFilterHostOffMainThread) {
-  EXPECT_ENVOY_BUG(
-      {
-        std::thread t([this] {
-          EXPECT_EQ(nullptr,
-                    envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
-                        filter_config_.get()));
-        });
-        t.join();
-      },
-      "must be called on the main thread");
-}
-
-TEST(DynamicModuleNetworkFilterConfigTest, RegisterHttpFilterHostResolvesImplementations) {
-  auto dynamic_module = newDynamicModule(testSharedObjectPath("hosted_http_filter_host", "c"),
-                                         /*do_not_close=*/false);
-  ASSERT_OK(dynamic_module);
-  Stats::IsolatedStoreImpl stats;
-  testing::StrictMock<Upstream::MockClusterManager> cluster_manager;
-  testing::StrictMock<Event::MockDispatcher> main_thread_dispatcher;
-  // The constructor does not call the module, so a module without network filter hooks works.
-  auto filter_config = std::make_shared<DynamicModuleNetworkFilterConfig>(
-      "test_filter", "", DefaultMetricsNamespace, std::move(dynamic_module.value()),
-      cluster_manager, *stats.rootScope(), main_thread_dispatcher,
-      OptRef<Server::LoadShedPointProvider>{});
-  auto host = envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(
-      filter_config.get());
-  ASSERT_NE(host, nullptr);
-  EXPECT_EQ(static_cast<const HostedHttpFilterHost*>(host)->implementedCount(), 2);
-}
-
 TEST(DynamicModuleNetworkFilterConfigTest, GetLoadShedPoint) {
   auto dynamic_module =
       newDynamicModule(testSharedObjectPath("network_no_op", "c"), /*do_not_close=*/false);

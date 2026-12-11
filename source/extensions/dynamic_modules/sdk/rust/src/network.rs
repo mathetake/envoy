@@ -97,16 +97,6 @@ pub trait EnvoyNetworkFilterConfig {
   /// of the filter bypasses the overload manager. Filters of a filter chain that FCDS delivers do
   /// not see the bypass and get the load shed point.
   fn get_load_shed_point(&self, name: &str) -> Option<Box<dyn EnvoyLoadShedPoint>>;
-
-  /// Registers the module as the host of the HTTP filters of other modules in its network filters,
-  /// and returns the host to put in each [`abi::envoy_dynamic_module_type_hosted_http_handle`]. See
-  /// "Hosted HTTP filters" in abi.h. This must be called on the main thread, for example in the
-  /// [`NewNetworkFilterConfigFunction`]. Calling it again returns the same host.
-  fn register_http_filter_host(
-    &mut self,
-  ) -> abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr {
-    std::ptr::null()
-  }
 }
 
 /// The trait that represents the configuration for an Envoy network filter configuration.
@@ -1071,14 +1061,6 @@ impl EnvoyNetworkFilterConfig for EnvoyNetworkFilterConfigImpl {
         str_to_module_buffer(name),
       )
     })
-  }
-
-  fn register_http_filter_host(
-    &mut self,
-  ) -> abi::envoy_dynamic_module_type_http_filter_host_envoy_ptr {
-    unsafe {
-      abi::envoy_dynamic_module_callback_network_filter_config_register_http_filter_host(self.raw)
-    }
   }
 }
 

@@ -13,7 +13,6 @@
 #include "source/common/common/statusor.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
 #include "source/extensions/dynamic_modules/dynamic_modules.h"
-#include "source/extensions/dynamic_modules/hosted_http_filter.h"
 #include "source/extensions/dynamic_modules/metric_registry.h"
 #include "source/extensions/dynamic_modules/scheduler.h"
 
@@ -87,12 +86,6 @@ public:
    * This is called when an event is scheduled via DynamicModuleNetworkFilterConfigScheduler.
    */
   void onScheduled(uint64_t event_id);
-
-  /**
-   * Resolves the module's implementations of the hosted HTTP filter callbacks on the first call.
-   * @return the host, which stays valid as long as this config.
-   */
-  const HostedHttpFilterHost& httpFilterHost();
 
   // The corresponding in-module configuration.
   envoy_dynamic_module_type_network_filter_config_module_ptr in_module_config_ = nullptr;
@@ -172,9 +165,6 @@ private:
 
   // The handle for the module.
   Extensions::DynamicModules::DynamicModulePtr dynamic_module_;
-
-  // The module's implementations of the hosted HTTP filter callbacks, if it hosts HTTP filters.
-  std::unique_ptr<HostedHttpFilterHost> http_filter_host_;
 };
 
 /**

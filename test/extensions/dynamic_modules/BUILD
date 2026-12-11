@@ -90,9 +90,6 @@ envoy_cc_test(
 envoy_cc_test(
     name = "abi_impl_test",
     srcs = ["abi_impl_test.cc"],
-    data = [
-        "//test/extensions/dynamic_modules/test_data/c:no_op",
-    ],
     # ~780 cases, most of them death tests that each re-exec the binary: ~13 minutes serially
     # under asan on a single-core worker.
     rbe_pool = {
@@ -105,12 +102,10 @@ envoy_cc_test(
     },
     shard_count = 8,
     deps = [
-        ":util",
         "//source/common/common:minimal_logger_lib",
         "//source/extensions/dynamic_modules:abi_impl",
         "//test/mocks/server:overload_manager_mocks",
         "//test/mocks/server:server_factory_context_mocks",
-        "//test/test_common:logging_lib",
         "//test/test_common:utility_lib",
     ],
 )
