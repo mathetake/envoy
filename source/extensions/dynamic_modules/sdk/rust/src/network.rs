@@ -229,12 +229,14 @@ pub trait NetworkFilter<ENF: EnvoyNetworkFilter> {
 
   /// This is called when the connection pool fails to provide an upstream connection that
   /// [`EnvoyNetworkFilter::upstream_connect`] returned as [`UpstreamConnectResult::Pending`]. The
-  /// connection ID is no longer valid.
+  /// connection ID is no longer valid. `transport_failure_reason` describes a connection failure,
+  /// for example "delayed connect error: Connection refused", and may be empty.
   fn on_upstream_failure(
     &mut self,
     _envoy_filter: &mut ENF,
     _connection_id: u64,
     _reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+    _transport_failure_reason: EnvoyBuffer,
   ) {
   }
 
@@ -2571,10 +2573,22 @@ ffi_export! {
     filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
     connection_id: u64,
     reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+    transport_failure_reason: abi::envoy_dynamic_module_type_envoy_buffer,
   ) {
     let filter = filter_ptr as *mut Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
     let filter = unsafe { &mut *filter };
-    filter.on_upstream_failure(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id, reason);
+    let transport_failure_reason = unsafe {
+      EnvoyBuffer::new_from_raw(
+        transport_failure_reason.ptr as *const _,
+        transport_failure_reason.length,
+      )
+    };
+    filter.on_upstream_failure(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+      reason,
+      transport_failure_reason,
+    );
   }
 }
 

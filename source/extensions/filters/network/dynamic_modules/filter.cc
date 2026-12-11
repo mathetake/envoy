@@ -504,8 +504,8 @@ DynamicModuleNetworkFilter::upstreamConnect(
   Tcp::ConnectionPool::Cancellable* handle = pool->newConnection(upstream);
   upstream.connecting_inline_ = false;
   if (handle == nullptr && !upstream.ready()) {
-    reason_out = toAbiFailureReason(
-        upstream.inline_failure_.value_or(ConnectionPool::PoolFailureReason::LocalConnectionFailure));
+    reason_out = toAbiFailureReason(upstream.inline_failure_.value_or(
+        ConnectionPool::PoolFailureReason::LocalConnectionFailure));
     removeUpstreamConnection(id);
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed;
   }
@@ -581,7 +581,7 @@ void DynamicModuleNetworkFilter::postUpstreamHook(
 }
 
 void DynamicModuleNetworkFilter::UpstreamConnection::onPoolFailure(
-    ConnectionPool::PoolFailureReason reason, absl::string_view,
+    ConnectionPool::PoolFailureReason reason, absl::string_view transport_failure_reason,
     Upstream::HostDescriptionConstSharedPtr) {
   handle_ = nullptr;
   if (connecting_inline_) {
@@ -593,10 +593,13 @@ void DynamicModuleNetworkFilter::UpstreamConnection::onPoolFailure(
   const uint64_t id = id_;
   const auto abi_reason = toAbiFailureReason(reason);
   filter.removeUpstreamConnection(id);
-  filter.postUpstreamHook([id, abi_reason](DynamicModuleNetworkFilter& filter) {
+  filter.postUpstreamHook([id, abi_reason,
+                           transport_failure_reason = std::string(transport_failure_reason)](
+                              DynamicModuleNetworkFilter& filter) {
     if (filter.config_->on_network_filter_upstream_failure_ != nullptr) {
-      filter.config_->on_network_filter_upstream_failure_(filter.thisAsVoidPtr(),
-                                                          filter.in_module_filter_, id, abi_reason);
+      filter.config_->on_network_filter_upstream_failure_(
+          filter.thisAsVoidPtr(), filter.in_module_filter_, id, abi_reason,
+          {const_cast<char*>(transport_failure_reason.data()), transport_failure_reason.size()});
     }
   });
 }
@@ -615,8 +618,8 @@ void DynamicModuleNetworkFilter::UpstreamConnection::onPoolReady(
     return;
   }
   HookScope hook_scope(filter);
-  filter.config_->on_network_filter_upstream_ready_(filter.thisAsVoidPtr(), filter.in_module_filter_,
-                                                    id_);
+  filter.config_->on_network_filter_upstream_ready_(filter.thisAsVoidPtr(),
+                                                    filter.in_module_filter_, id_);
 }
 
 void DynamicModuleNetworkFilter::UpstreamConnection::onUpstreamData(Buffer::Instance& data,

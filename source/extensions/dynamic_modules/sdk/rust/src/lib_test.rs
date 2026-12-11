@@ -18346,11 +18346,17 @@ fn test_network_filter_upstream_hooks() {
         .push(format!("ready {connection_id}"));
     }
 
-    fn on_upstream_failure(&mut self, _envoy_filter: &mut ENF, connection_id: u64, reason: Reason) {
-      EVENTS
-        .lock()
-        .unwrap()
-        .push(format!("failure {connection_id} {reason:?}"));
+    fn on_upstream_failure(
+      &mut self,
+      _envoy_filter: &mut ENF,
+      connection_id: u64,
+      reason: Reason,
+      transport_failure_reason: EnvoyBuffer,
+    ) {
+      EVENTS.lock().unwrap().push(format!(
+        "failure {connection_id} {reason:?} {}",
+        String::from_utf8_lossy(transport_failure_reason.as_slice())
+      ));
     }
 
     fn on_upstream_data(
@@ -18413,11 +18419,16 @@ fn test_network_filter_upstream_hooks() {
       1,
       Event::RemoteClose,
     );
+    let transport_failure_reason = b"connect timeout";
     network::envoy_dynamic_module_on_network_filter_upstream_failure(
       std::ptr::null_mut(),
       filter,
       2,
       Reason::Timeout,
+      abi::envoy_dynamic_module_type_envoy_buffer {
+        ptr: transport_failure_reason.as_ptr() as *mut _,
+        length: transport_failure_reason.len(),
+      },
     );
     envoy_dynamic_module_on_network_filter_destroy(filter);
   }
@@ -18429,7 +18440,7 @@ fn test_network_filter_upstream_hooks() {
       "data 1 HTTP/1.1 200 false",
       "data 1  true",
       "close 1 RemoteClose",
-      "failure 2 Timeout",
+      "failure 2 Timeout connect timeout",
     ]
   );
 }

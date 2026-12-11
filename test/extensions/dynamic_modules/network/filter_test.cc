@@ -849,13 +849,17 @@ public:
     DynamicModuleNetworkFilterTest::SetUp();
     upstreamHookCalls().clear();
     upstreamDataAction() = nullptr;
-    filter_config_->on_network_filter_upstream_ready_ = [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id) {
-      upstreamHookCalls().push_back(absl::StrCat("ready ", id));
-    };
+    filter_config_->on_network_filter_upstream_ready_ =
+        [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id) {
+          upstreamHookCalls().push_back(absl::StrCat("ready ", id));
+        };
     filter_config_->on_network_filter_upstream_failure_ =
         [](void*, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id,
-           envoy_dynamic_module_type_network_filter_upstream_failure_reason reason) {
-          upstreamHookCalls().push_back(absl::StrCat("failure ", id, " ", reason));
+           envoy_dynamic_module_type_network_filter_upstream_failure_reason reason,
+           envoy_dynamic_module_type_envoy_buffer transport_failure_reason) {
+          upstreamHookCalls().push_back(absl::StrCat(
+              "failure ", id, " ", reason, " ",
+              absl::string_view(transport_failure_reason.ptr, transport_failure_reason.length)));
         };
     filter_config_->on_network_filter_upstream_data_ =
         [](void* filter_envoy_ptr, envoy_dynamic_module_type_network_filter_module_ptr, uint64_t id,
@@ -887,8 +891,7 @@ public:
   }
 
   envoy_dynamic_module_type_network_filter_upstream_connect_result
-  connect(uint64_t& id,
-          envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason,
+  connect(uint64_t& id, envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason,
           absl::string_view cluster = "backend") {
     return envoy_dynamic_module_callback_network_filter_upstream_connect(
         filter_.get(), {cluster.data(), cluster.size()}, &id, &reason);
@@ -918,7 +921,7 @@ public:
   }
   bool readDisable(uint64_t id, bool disable) {
     return envoy_dynamic_module_callback_network_filter_upstream_read_disable(filter_.get(), id,
-                                                                             disable);
+                                                                              disable);
   }
 
   NiceMock<Upstream::MockThreadLocalCluster> cluster_;
@@ -1021,7 +1024,8 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, InlineFailure) {
 
 // A pool that returns no handle without calling back is treated as a local failure.
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, NoHandleWithoutCallback) {
-  EXPECT_CALL(cluster_.tcp_conn_pool_, newConnection(testing::_)).WillOnce(testing::Return(nullptr));
+  EXPECT_CALL(cluster_.tcp_conn_pool_, newConnection(testing::_))
+      .WillOnce(testing::Return(nullptr));
   uint64_t id = 0;
   envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed,
@@ -1033,10 +1037,10 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, NoHandleWithoutCallback) {
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, FailureIsReportedFromAPostedCallback) {
   const std::vector<std::pair<ConnectionPool::PoolFailureReason, std::string>> reasons = {
-      {ConnectionPool::PoolFailureReason::Overflow, "failure 1 0"},
-      {ConnectionPool::PoolFailureReason::LocalConnectionFailure, "failure 2 1"},
-      {ConnectionPool::PoolFailureReason::RemoteConnectionFailure, "failure 3 2"},
-      {ConnectionPool::PoolFailureReason::Timeout, "failure 4 3"},
+      {ConnectionPool::PoolFailureReason::Overflow, "failure 1 0 "},
+      {ConnectionPool::PoolFailureReason::LocalConnectionFailure, "failure 2 1 "},
+      {ConnectionPool::PoolFailureReason::RemoteConnectionFailure, "failure 3 2 "},
+      {ConnectionPool::PoolFailureReason::Timeout, "failure 4 3 "},
   };
   for (const auto& [pool_reason, expected] : reasons) {
     upstreamHookCalls().clear();
@@ -1055,6 +1059,24 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, FailureIsReportedFromAPostedCallb
     posted();
     EXPECT_THAT(upstreamHookCalls(), testing::ElementsAre(expected));
   }
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, FailureCarriesTheTransportFailureReason) {
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  Tcp::ConnectionPool::Callbacks* callbacks = cluster_.tcp_conn_pool_.callbacks_.front();
+  cluster_.tcp_conn_pool_.callbacks_.pop_front();
+  {
+    std::string transport_failure_reason = "delayed connect error: Connection refused";
+    callbacks->onPoolFailure(ConnectionPool::PoolFailureReason::RemoteConnectionFailure,
+                             transport_failure_reason, nullptr);
+    // The hook gets a copy, not a view of the pool's string.
+    transport_failure_reason.assign(transport_failure_reason.size(), 'x');
+  }
+  EXPECT_THAT(upstreamHookCalls(),
+              testing::ElementsAre("failure 1 2 delayed connect error: Connection refused"));
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, PostedHookIsDroppedAfterTheFilterIsGone) {
@@ -1117,7 +1139,8 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, ModuleCancelsAPendingConnection) 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, ReleaseInsideTheDataHook) {
   const uint64_t id = connectReady();
   upstreamDataAction() = [](void* filter_envoy_ptr, uint64_t id) {
-    EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_release(filter_envoy_ptr, id));
+    EXPECT_TRUE(
+        envoy_dynamic_module_callback_network_filter_upstream_release(filter_envoy_ptr, id));
   };
   EXPECT_CALL(cluster_.tcp_conn_pool_, released(testing::Ref(upstream_connection_)));
   Buffer::OwnedImpl response("HTTP/1.1 204 No Content\r\n\r\n");

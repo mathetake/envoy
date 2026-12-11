@@ -4914,12 +4914,16 @@ unsafe extern "C" {
  @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  @param filter_module_ptr is the pointer to the in-module network filter.
  @param connection_id is the ID of the connection.
- @param reason is why the connection pool failed.*/
+ @param reason is why the connection pool failed.
+ @param transport_failure_reason describes a connection failure, for example "delayed connect
+ error: Connection refused". It is owned by Envoy, valid until the end of this hook, and may be
+ empty.*/
     pub fn envoy_dynamic_module_on_network_filter_upstream_failure(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
         connection_id: u64,
         reason: envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+        transport_failure_reason: envoy_dynamic_module_type_envoy_buffer,
     );
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]

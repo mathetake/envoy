@@ -4574,7 +4574,8 @@ typedef enum envoy_dynamic_module_type_network_filter_upstream_connect_result {
   // The connection pool had a connection ready, and it can be used right away. No
   // envoy_dynamic_module_on_network_filter_upstream_ready follows.
   envoy_dynamic_module_type_network_filter_upstream_connect_result_Ready,
-  // The connection is being established. Either envoy_dynamic_module_on_network_filter_upstream_ready
+  // The connection is being established. Either
+  // envoy_dynamic_module_on_network_filter_upstream_ready
   // or envoy_dynamic_module_on_network_filter_upstream_failure follows.
   envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
   // There is no cluster with the given name.
@@ -4830,11 +4831,15 @@ void envoy_dynamic_module_on_network_filter_upstream_ready(
  * @param filter_module_ptr is the pointer to the in-module network filter.
  * @param connection_id is the ID of the connection.
  * @param reason is why the connection pool failed.
+ * @param transport_failure_reason describes a connection failure, for example "delayed connect
+ * error: Connection refused". It is owned by Envoy, valid until the end of this hook, and may be
+ * empty.
  */
 void envoy_dynamic_module_on_network_filter_upstream_failure(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr, uint64_t connection_id,
-    envoy_dynamic_module_type_network_filter_upstream_failure_reason reason);
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason reason,
+    envoy_dynamic_module_type_envoy_buffer transport_failure_reason);
 
 /**
  * envoy_dynamic_module_on_network_filter_upstream_data is called when data is read from an
