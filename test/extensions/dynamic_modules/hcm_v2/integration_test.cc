@@ -1,4 +1,7 @@
+#include "envoy/extensions/filters/http/dynamic_modules/v3/dynamic_modules.pb.h"
+#include "envoy/extensions/filters/http/router/v3/router.pb.h"
 #include "envoy/extensions/filters/network/dynamic_modules/v3/dynamic_modules.pb.h"
+#include "envoy/extensions/filters/network/http_connection_manager/v3/http_connection_manager.pb.h"
 #include "envoy/extensions/filters/network/tcp_proxy/v3/tcp_proxy.pb.h"
 
 #include "source/common/protobuf/utility.h"
@@ -15,11 +18,35 @@ namespace {
 
 using DynamicModuleNetworkFilterProto =
     envoy::extensions::filters::network::dynamic_modules::v3::DynamicModuleNetworkFilter;
+using HttpConnectionManagerProto =
+    envoy::extensions::filters::network::http_connection_manager::v3::HttpConnectionManager;
 using TcpProxyProto = envoy::extensions::filters::network::tcp_proxy::v3::TcpProxy;
 
-// HCM v2 (https://github.com/mathetake/hcmv2), statically linked as the "hcm_v2" module, in front
-// of tcp_proxy. It hosts the recorder filter, a shared object built against the v2 ABI, which adds
-// x-recorder to requests and x-recorder-resp to responses, and replies 403 to x-deny.
+// HCM v2 (https://github.com/mathetake/hcmv2), statically linked as the "hcm_v2" module and
+// configured with an HttpConnectionManager as is. Until it is a terminal filter, it sends requests
+// upstream through tcp_proxy. Its HTTP filter is the dynamic modules filter running the recorder, a
+// shared object built against the v2 ABI, which adds x-recorder to requests and x-recorder-resp to
+// responses, and replies 403 to x-deny.
+constexpr absl::string_view HcmConfig = R"EOF(
+stat_prefix: hcm_v2
+route_config:
+  virtual_hosts:
+  - name: all
+    domains: ["*"]
+    routes:
+    - match: {prefix: "/"}
+      route: {cluster: cluster_0}
+http_filters:
+- name: recorder
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+    dynamic_module_config: {name: hcm_v2_recorder_v2}
+    filter_name: recorder
+- name: envoy.filters.http.router
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+)EOF";
+
 class HcmV2IntegrationTest : public testing::TestWithParam<Network::Address::IpVersion>,
                              public BaseIntegrationTest {
 public:
@@ -43,10 +70,9 @@ public:
       DynamicModuleNetworkFilterProto hcm_v2;
       hcm_v2.mutable_dynamic_module_config()->set_name("hcm_v2");
       hcm_v2.set_filter_name("hcm_v2");
-      Protobuf::StringValue hcm_v2_config;
-      hcm_v2_config.set_value(R"({"cluster": "cluster_0", "http_filters": [
-          {"dynamic_module_config": {"name": "hcm_v2_recorder_v2"}, "filter_name": "recorder"}]})");
-      std::ignore = hcm_v2.mutable_filter_config()->PackFrom(hcm_v2_config);
+      HttpConnectionManagerProto hcm_config;
+      TestUtility::loadFromYaml(std::string(HcmConfig), hcm_config);
+      std::ignore = hcm_v2.mutable_filter_config()->PackFrom(hcm_config);
 
       filter_chain->clear_filters();
       auto* filter = filter_chain->add_filters();
@@ -62,7 +88,7 @@ INSTANTIATE_TEST_SUITE_P(IpVersions, HcmV2IntegrationTest,
                          testing::ValuesIn(TestEnvironment::getIpVersionsForTest()),
                          TestUtility::ipTestParamsToString);
 
-TEST_P(HcmV2IntegrationTest, RequestAndResponseGoThroughTheHostedFilter) {
+TEST_P(HcmV2IntegrationTest, RequestAndResponseGoThroughTheFilter) {
   initialize();
   IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
   ASSERT_TRUE(client->write("GET /path HTTP/1.1\r\nhost: example.com\r\n\r\n"));
@@ -81,7 +107,7 @@ TEST_P(HcmV2IntegrationTest, RequestAndResponseGoThroughTheHostedFilter) {
   client->close();
 }
 
-TEST_P(HcmV2IntegrationTest, HostedFilterSendsALocalReply) {
+TEST_P(HcmV2IntegrationTest, FilterSendsALocalReply) {
   initialize();
   IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
   ASSERT_TRUE(client->write("GET / HTTP/1.1\r\nhost: example.com\r\nx-deny: 1\r\n\r\n"));

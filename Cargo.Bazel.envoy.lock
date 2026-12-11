@@ -1,5 +1,5 @@
 {
-  "checksum": "1439e87bceb6d6be1423481ec75f07fc605c8e170f0fa15d07a075f45105453d",
+  "checksum": "57718e7d269160136fcf42a8f3be7c29786e652dbace9871617fa83fc333ce31",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -303,6 +303,40 @@
         }
       ],
       "version": "1.5.0"
+    },
+    "base64 0.22.1": {
+      "common_attrs": {
+        "crate_features": [
+          "alloc",
+          "default",
+          "std"
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "base64",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "base64",
+      "package_url": "https://github.com/marshallpierce/rust-base64",
+      "repository": {
+        "Http": {
+          "sha256": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+          "url": "https://static.crates.io/crates/base64/0.22.1/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "base64",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.22.1"
     },
     "bindgen 0.73.2": {
       "build_script_attrs": {
@@ -1197,10 +1231,29 @@
     },
     "either 1.15.0": {
       "common_attrs": {
-        "crate_features": [
-          "default",
-          "std"
-        ],
+        "crate_features": {
+          "common": [
+            "default",
+            "std"
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "use_std"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "use_std"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "use_std"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "use_std"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "use_std"
+            ]
+          }
+        },
         "edition": "2021"
       },
       "library_target_name": "either",
@@ -1351,6 +1404,52 @@
         }
       ],
       "version": "0.1.0"
+    },
+    "envoy-types 0.8.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "futures-core 0.3.32",
+            "target": "futures_core"
+          },
+          {
+            "id": "prost 0.14.6",
+            "target": "prost"
+          },
+          {
+            "id": "tonic 0.14.10",
+            "target": "tonic"
+          },
+          {
+            "id": "tonic-prost 0.14.10",
+            "target": "tonic_prost"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "envoy_types",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "envoy-types",
+      "package_url": "https://github.com/flemosr/envoy-types",
+      "repository": {
+        "Http": {
+          "sha256": "9bbd03169a4de9f7e1e91f704f806884f2f3e34e53310f41ab50e8924ebbc221",
+          "url": "https://static.crates.io/crates/envoy-types/0.8.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "envoy_types",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.8.0"
     },
     "equivalent 1.0.2": {
       "common_attrs": {
@@ -1542,6 +1641,7 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "default",
           "std"
         ],
         "deps": [
@@ -2017,7 +2117,7 @@
       ],
       "version": "0.3.3"
     },
-    "h2 0.4.13": {
+    "h2 0.4.21": {
       "common_attrs": {
         "crate_features": [
           "stream"
@@ -2080,8 +2180,8 @@
       "package_url": "https://github.com/hyperium/h2",
       "repository": {
         "Http": {
-          "sha256": "2f44da3a8150a6703ed5d34e164b875fd14c2cdab9af1252a9a1020bde2bdc54",
-          "url": "https://static.crates.io/crates/h2/0.4.13/download"
+          "sha256": "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8",
+          "url": "https://static.crates.io/crates/h2/0.4.21/download"
         }
       },
       "targets": [
@@ -2092,7 +2192,7 @@
           }
         }
       ],
-      "version": "0.4.13"
+      "version": "0.4.21"
     },
     "hashbrown 0.15.5": {
       "common_attrs": {
@@ -2233,7 +2333,7 @@
               "target": "futures_util"
             },
             {
-              "id": "h2 0.4.13",
+              "id": "h2 0.4.21",
               "target": "h2"
             },
             {
@@ -2624,6 +2724,94 @@
       ],
       "version": "1.4.0"
     },
+    "http-body 1.1.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          },
+          {
+            "id": "http 1.4.0",
+            "target": "http"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "http_body",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "http-body",
+      "package_url": "https://github.com/hyperium/http-body",
+      "repository": {
+        "Http": {
+          "sha256": "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c",
+          "url": "https://static.crates.io/crates/http-body/1.1.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "http_body",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.1.0"
+    },
+    "http-body-util 0.1.5": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          },
+          {
+            "id": "futures-core 0.3.32",
+            "target": "futures_core"
+          },
+          {
+            "id": "http 1.4.0",
+            "target": "http"
+          },
+          {
+            "id": "http-body 1.1.0",
+            "target": "http_body"
+          },
+          {
+            "id": "pin-project-lite 0.2.17",
+            "target": "pin_project_lite"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "http_body_util",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "http-body-util",
+      "package_url": "https://github.com/hyperium/http-body",
+      "repository": {
+        "Http": {
+          "sha256": "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c",
+          "url": "https://static.crates.io/crates/http-body-util/0.1.5/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "http_body_util",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.5"
+    },
     "httparse 1.10.1": {
       "build_script_attrs": {},
       "common_attrs": {
@@ -2666,6 +2854,322 @@
         }
       ],
       "version": "1.10.1"
+    },
+    "httpdate 1.0.3": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "httpdate",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "httpdate",
+      "package_url": "https://github.com/pyfisch/httpdate",
+      "repository": {
+        "Http": {
+          "sha256": "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9",
+          "url": "https://static.crates.io/crates/httpdate/1.0.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "httpdate",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.3"
+    },
+    "hyper 1.13.1": {
+      "common_attrs": {
+        "crate_features": [
+          "client",
+          "default",
+          "http1",
+          "http2",
+          "server"
+        ],
+        "deps": [
+          {
+            "id": "atomic-waker 1.1.2",
+            "target": "atomic_waker"
+          },
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          },
+          {
+            "id": "futures-channel 0.3.32",
+            "target": "futures_channel"
+          },
+          {
+            "id": "futures-core 0.3.32",
+            "target": "futures_core"
+          },
+          {
+            "id": "h2 0.4.21",
+            "target": "h2"
+          },
+          {
+            "id": "http 1.4.0",
+            "target": "http"
+          },
+          {
+            "id": "http-body 1.1.0",
+            "target": "http_body"
+          },
+          {
+            "id": "httparse 1.10.1",
+            "target": "httparse"
+          },
+          {
+            "id": "httpdate 1.0.3",
+            "target": "httpdate"
+          },
+          {
+            "id": "itoa 1.0.18",
+            "target": "itoa"
+          },
+          {
+            "id": "pin-project-lite 0.2.17",
+            "target": "pin_project_lite"
+          },
+          {
+            "id": "smallvec 1.16.3",
+            "target": "smallvec"
+          },
+          {
+            "id": "tokio 1.50.0",
+            "target": "tokio"
+          },
+          {
+            "id": "want 0.3.2",
+            "target": "want"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "hyper",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "hyper",
+      "package_url": "https://github.com/hyperium/hyper",
+      "repository": {
+        "Http": {
+          "sha256": "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c",
+          "url": "https://static.crates.io/crates/hyper/1.13.1/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "hyper",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.13.1"
+    },
+    "hyper-timeout 0.5.2": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "hyper 1.13.1",
+            "target": "hyper"
+          },
+          {
+            "id": "hyper-util 0.1.22",
+            "target": "hyper_util"
+          },
+          {
+            "id": "pin-project-lite 0.2.17",
+            "target": "pin_project_lite"
+          },
+          {
+            "id": "tokio 1.50.0",
+            "target": "tokio"
+          },
+          {
+            "id": "tower-service 0.3.3",
+            "target": "tower_service"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "hyper_timeout",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "hyper-timeout",
+      "package_url": "https://github.com/hjr3/hyper-timeout",
+      "repository": {
+        "Http": {
+          "sha256": "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0",
+          "url": "https://static.crates.io/crates/hyper-timeout/0.5.2/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "hyper_timeout",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.5.2"
+    },
+    "hyper-util 0.1.22": {
+      "common_attrs": {
+        "crate_features": [
+          "client",
+          "client-legacy",
+          "default",
+          "http1",
+          "http2",
+          "server",
+          "server-auto",
+          "service",
+          "tokio"
+        ],
+        "deps": {
+          "common": [
+            {
+              "id": "bytes 1.11.1",
+              "target": "bytes"
+            },
+            {
+              "id": "futures-channel 0.3.32",
+              "target": "futures_channel"
+            },
+            {
+              "id": "futures-util 0.3.32",
+              "target": "futures_util"
+            },
+            {
+              "id": "http 1.4.0",
+              "target": "http"
+            },
+            {
+              "id": "http-body 1.1.0",
+              "target": "http_body"
+            },
+            {
+              "id": "httparse 1.10.1",
+              "target": "httparse"
+            },
+            {
+              "id": "hyper 1.13.1",
+              "target": "hyper"
+            },
+            {
+              "id": "pin-project-lite 0.2.17",
+              "target": "pin_project_lite"
+            },
+            {
+              "id": "sync_wrapper 1.0.3",
+              "target": "sync_wrapper"
+            },
+            {
+              "id": "tokio 1.50.0",
+              "target": "tokio"
+            },
+            {
+              "id": "tower-service 0.3.3",
+              "target": "tower_service"
+            },
+            {
+              "id": "tracing 0.1.44",
+              "target": "tracing"
+            }
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              {
+                "id": "libc 0.2.183",
+                "target": "libc"
+              },
+              {
+                "id": "socket2 0.6.3",
+                "target": "socket2"
+              }
+            ],
+            "aarch64-unknown-linux-gnu": [
+              {
+                "id": "libc 0.2.183",
+                "target": "libc"
+              },
+              {
+                "id": "socket2 0.6.3",
+                "target": "socket2"
+              }
+            ],
+            "x86_64-pc-windows-msvc": [
+              {
+                "id": "libc 0.2.183",
+                "target": "libc"
+              },
+              {
+                "id": "socket2 0.6.3",
+                "target": "socket2"
+              }
+            ],
+            "x86_64-unknown-linux-gnu": [
+              {
+                "id": "libc 0.2.183",
+                "target": "libc"
+              },
+              {
+                "id": "socket2 0.6.3",
+                "target": "socket2"
+              }
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              {
+                "id": "libc 0.2.183",
+                "target": "libc"
+              },
+              {
+                "id": "socket2 0.6.3",
+                "target": "socket2"
+              }
+            ]
+          }
+        },
+        "edition": "2024"
+      },
+      "library_target_name": "hyper_util",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "hyper-util",
+      "package_url": "https://github.com/hyperium/hyper-util",
+      "repository": {
+        "Http": {
+          "sha256": "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a",
+          "url": "https://static.crates.io/crates/hyper-util/0.1.22/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "hyper_util",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.22"
     },
     "icu_collections 2.1.1": {
       "common_attrs": {
@@ -3352,6 +3856,46 @@
         }
       ],
       "version": "2.12.0"
+    },
+    "itertools 0.15.0": {
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "use_alloc",
+          "use_std"
+        ],
+        "deps": [
+          {
+            "id": "either 1.15.0",
+            "target": "either"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "itertools",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "itertools",
+      "package_url": "https://github.com/rust-itertools/itertools",
+      "repository": {
+        "Http": {
+          "sha256": "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
+          "url": "https://static.crates.io/crates/itertools/0.15.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "itertools",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.15.0"
     },
     "itoa 1.0.18": {
       "common_attrs": {
@@ -4560,6 +5104,7 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "default",
           "std"
         ],
         "edition": "2018"
@@ -4588,6 +5133,84 @@
         }
       ],
       "version": "2.3.2"
+    },
+    "pin-project 1.2.0": {
+      "common_attrs": {
+        "edition": "2021",
+        "proc_macro_deps": [
+          {
+            "id": "pin-project-internal 1.2.0",
+            "target": "pin_project_internal"
+          }
+        ]
+      },
+      "library_target_name": "pin_project",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "pin-project",
+      "package_url": "https://github.com/taiki-e/pin-project",
+      "repository": {
+        "Http": {
+          "sha256": "a6c2123f4708bbd422630a6dae7c03f678b1ce1f1c99e4c4b3beac69c8174cc9",
+          "url": "https://static.crates.io/crates/pin-project/1.2.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "pin_project",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.2.0"
+    },
+    "pin-project-internal 1.2.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "proc-macro2 1.0.106",
+            "target": "proc_macro2"
+          },
+          {
+            "id": "quote 1.0.45",
+            "target": "quote"
+          },
+          {
+            "id": "syn 3.0.10",
+            "target": "syn"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "pin_project_internal",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "pin-project-internal",
+      "package_url": "https://github.com/taiki-e/pin-project",
+      "repository": {
+        "Http": {
+          "sha256": "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756",
+          "url": "https://static.crates.io/crates/pin-project-internal/1.2.0/download"
+        }
+      },
+      "targets": [
+        {
+          "ProcMacro": {
+            "crate_name": "pin_project_internal",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.2.0"
     },
     "pin-project-lite 0.2.17": {
       "common_attrs": {
@@ -4983,6 +5606,101 @@
         }
       ],
       "version": "1.0.106"
+    },
+    "prost 0.14.6": {
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "derive",
+          "std"
+        ],
+        "deps": [
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          }
+        ],
+        "edition": "2021",
+        "proc_macro_deps": [
+          {
+            "id": "prost-derive 0.14.6",
+            "target": "prost_derive"
+          }
+        ]
+      },
+      "library_target_name": "prost",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "prost",
+      "package_url": "https://github.com/tokio-rs/prost",
+      "repository": {
+        "Http": {
+          "sha256": "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4",
+          "url": "https://static.crates.io/crates/prost/0.14.6/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "prost",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.14.6"
+    },
+    "prost-derive 0.14.6": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "anyhow 1.0.102",
+            "target": "anyhow"
+          },
+          {
+            "id": "itertools 0.15.0",
+            "target": "itertools"
+          },
+          {
+            "id": "proc-macro2 1.0.106",
+            "target": "proc_macro2"
+          },
+          {
+            "id": "quote 1.0.45",
+            "target": "quote"
+          },
+          {
+            "id": "syn 2.0.117",
+            "target": "syn"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "prost_derive",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "prost-derive",
+      "package_url": "https://github.com/tokio-rs/prost",
+      "repository": {
+        "Http": {
+          "sha256": "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d",
+          "url": "https://static.crates.io/crates/prost-derive/0.14.6/download"
+        }
+      },
+      "targets": [
+        {
+          "ProcMacro": {
+            "crate_name": "prost_derive",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.14.6"
     },
     "quote 1.0.45": {
       "build_script_attrs": {},
@@ -6256,7 +6974,8 @@
     "smallvec 1.16.3": {
       "common_attrs": {
         "crate_features": [
-          "const_generics"
+          "const_generics",
+          "const_new"
         ],
         "edition": "2018"
       },
@@ -6553,6 +7272,86 @@
       ],
       "version": "2.0.117"
     },
+    "syn 3.0.10": {
+      "common_attrs": {
+        "crate_features": [
+          "clone-impls",
+          "extra-traits",
+          "full",
+          "parsing",
+          "printing",
+          "proc-macro",
+          "visit-mut"
+        ],
+        "deps": [
+          {
+            "id": "proc-macro2 1.0.106",
+            "target": "proc_macro2"
+          },
+          {
+            "id": "quote 1.0.45",
+            "target": "quote"
+          },
+          {
+            "id": "unicode-ident 1.0.24",
+            "target": "unicode_ident"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "syn",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "syn",
+      "package_url": "https://github.com/dtolnay/syn",
+      "repository": {
+        "Http": {
+          "sha256": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+          "url": "https://static.crates.io/crates/syn/3.0.10/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "syn",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "3.0.10"
+    },
+    "sync_wrapper 1.0.3": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "sync_wrapper",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "sync_wrapper",
+      "package_url": "https://github.com/Actyx/sync_wrapper",
+      "repository": {
+        "Http": {
+          "sha256": "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb",
+          "url": "https://static.crates.io/crates/sync_wrapper/1.0.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "sync_wrapper",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.3"
+    },
     "synstructure 0.13.2": {
       "common_attrs": {
         "crate_features": [
@@ -6752,6 +7551,10 @@
       "common_attrs": {
         "deps": [
           {
+            "id": "envoy-types 0.8.0",
+            "target": "envoy_types"
+          },
+          {
             "id": "httparse 1.10.1",
             "target": "httparse"
           },
@@ -6764,8 +7567,8 @@
             "target": "libloading"
           },
           {
-            "id": "serde 1.0.228",
-            "target": "serde"
+            "id": "prost 0.14.6",
+            "target": "prost"
           },
           {
             "id": "serde_json 1.0.149",
@@ -7283,6 +8086,51 @@
       ],
       "version": "0.26.4"
     },
+    "tokio-stream 0.1.19": {
+      "common_attrs": {
+        "crate_features": [
+          "net"
+        ],
+        "deps": [
+          {
+            "id": "futures-core 0.3.32",
+            "target": "futures_core"
+          },
+          {
+            "id": "pin-project-lite 0.2.17",
+            "target": "pin_project_lite"
+          },
+          {
+            "id": "tokio 1.50.0",
+            "target": "tokio"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "tokio_stream",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tokio-stream",
+      "package_url": "https://github.com/tokio-rs/tokio",
+      "repository": {
+        "Http": {
+          "sha256": "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b",
+          "url": "https://static.crates.io/crates/tokio-stream/0.1.19/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tokio_stream",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.19"
+    },
     "tokio-util 0.7.18": {
       "common_attrs": {
         "crate_features": [
@@ -7338,10 +8186,327 @@
       ],
       "version": "0.7.18"
     },
+    "tonic 0.14.10": {
+      "common_attrs": {
+        "crate_features": [
+          "channel",
+          "codegen",
+          "h2",
+          "server",
+          "transport"
+        ],
+        "deps": [
+          {
+            "id": "base64 0.22.1",
+            "target": "base64"
+          },
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          },
+          {
+            "id": "h2 0.4.21",
+            "target": "h2"
+          },
+          {
+            "id": "http 1.4.0",
+            "target": "http"
+          },
+          {
+            "id": "http-body 1.1.0",
+            "target": "http_body"
+          },
+          {
+            "id": "http-body-util 0.1.5",
+            "target": "http_body_util"
+          },
+          {
+            "id": "hyper 1.13.1",
+            "target": "hyper"
+          },
+          {
+            "id": "hyper-timeout 0.5.2",
+            "target": "hyper_timeout"
+          },
+          {
+            "id": "hyper-util 0.1.22",
+            "target": "hyper_util"
+          },
+          {
+            "id": "percent-encoding 2.3.2",
+            "target": "percent_encoding"
+          },
+          {
+            "id": "pin-project 1.2.0",
+            "target": "pin_project"
+          },
+          {
+            "id": "socket2 0.6.3",
+            "target": "socket2"
+          },
+          {
+            "id": "sync_wrapper 1.0.3",
+            "target": "sync_wrapper"
+          },
+          {
+            "id": "tokio 1.50.0",
+            "target": "tokio"
+          },
+          {
+            "id": "tokio-stream 0.1.19",
+            "target": "tokio_stream"
+          },
+          {
+            "id": "tokio-util 0.7.18",
+            "target": "tokio_util"
+          },
+          {
+            "id": "tower 0.5.3",
+            "target": "tower"
+          },
+          {
+            "id": "tower-layer 0.3.3",
+            "target": "tower_layer"
+          },
+          {
+            "id": "tower-service 0.3.3",
+            "target": "tower_service"
+          },
+          {
+            "id": "tracing 0.1.44",
+            "target": "tracing"
+          }
+        ],
+        "edition": "2024",
+        "proc_macro_deps": [
+          {
+            "id": "async-trait 0.1.89",
+            "target": "async_trait"
+          }
+        ]
+      },
+      "library_target_name": "tonic",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tonic",
+      "package_url": "https://github.com/grpc/grpc-rust",
+      "repository": {
+        "Http": {
+          "sha256": "4afa42e3e9b8699a6306ba7dc44fb6f276300b0e1ea1a53f6e7a1571575c7673",
+          "url": "https://static.crates.io/crates/tonic/0.14.10/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tonic",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.14.10"
+    },
+    "tonic-prost 0.14.10": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "bytes 1.11.1",
+            "target": "bytes"
+          },
+          {
+            "id": "prost 0.14.6",
+            "target": "prost"
+          },
+          {
+            "id": "tonic 0.14.10",
+            "target": "tonic"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "tonic_prost",
+      "license": "MIT",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tonic-prost",
+      "package_url": "https://github.com/grpc/grpc-rust",
+      "repository": {
+        "Http": {
+          "sha256": "661635665bad9a3fe07d971e82b445144a7821a2e30658a8ba42ac16a7018179",
+          "url": "https://static.crates.io/crates/tonic-prost/0.14.10/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tonic_prost",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.14.10"
+    },
+    "tower 0.5.3": {
+      "common_attrs": {
+        "crate_features": [
+          "balance",
+          "buffer",
+          "discover",
+          "futures-core",
+          "futures-util",
+          "indexmap",
+          "limit",
+          "load",
+          "load-shed",
+          "make",
+          "pin-project-lite",
+          "ready-cache",
+          "slab",
+          "sync_wrapper",
+          "tokio",
+          "tokio-util",
+          "tracing",
+          "util"
+        ],
+        "deps": [
+          {
+            "id": "futures-core 0.3.32",
+            "target": "futures_core"
+          },
+          {
+            "id": "futures-util 0.3.32",
+            "target": "futures_util"
+          },
+          {
+            "id": "indexmap 2.13.0",
+            "target": "indexmap"
+          },
+          {
+            "id": "pin-project-lite 0.2.17",
+            "target": "pin_project_lite"
+          },
+          {
+            "id": "slab 0.4.12",
+            "target": "slab"
+          },
+          {
+            "id": "sync_wrapper 1.0.3",
+            "target": "sync_wrapper"
+          },
+          {
+            "id": "tokio 1.50.0",
+            "target": "tokio"
+          },
+          {
+            "id": "tokio-util 0.7.18",
+            "target": "tokio_util"
+          },
+          {
+            "id": "tower-layer 0.3.3",
+            "target": "tower_layer"
+          },
+          {
+            "id": "tower-service 0.3.3",
+            "target": "tower_service"
+          },
+          {
+            "id": "tracing 0.1.44",
+            "target": "tracing"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "tower",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tower",
+      "package_url": "https://github.com/tower-rs/tower",
+      "repository": {
+        "Http": {
+          "sha256": "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4",
+          "url": "https://static.crates.io/crates/tower/0.5.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tower",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.5.3"
+    },
+    "tower-layer 0.3.3": {
+      "common_attrs": {
+        "edition": "2018"
+      },
+      "library_target_name": "tower_layer",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tower-layer",
+      "package_url": "https://github.com/tower-rs/tower",
+      "repository": {
+        "Http": {
+          "sha256": "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e",
+          "url": "https://static.crates.io/crates/tower-layer/0.3.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tower_layer",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.3.3"
+    },
+    "tower-service 0.3.3": {
+      "common_attrs": {
+        "edition": "2018"
+      },
+      "library_target_name": "tower_service",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tower-service",
+      "package_url": "https://github.com/tower-rs/tower",
+      "repository": {
+        "Http": {
+          "sha256": "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3",
+          "url": "https://static.crates.io/crates/tower-service/0.3.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tower_service",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.3.3"
+    },
     "tracing 0.1.44": {
       "common_attrs": {
         "crate_features": [
-          "std"
+          "attributes",
+          "default",
+          "std",
+          "tracing-attributes"
         ],
         "deps": [
           {
@@ -7353,7 +8518,13 @@
             "target": "tracing_core"
           }
         ],
-        "edition": "2018"
+        "edition": "2018",
+        "proc_macro_deps": [
+          {
+            "id": "tracing-attributes 0.1.32",
+            "target": "tracing_attributes"
+          }
+        ]
       },
       "library_target_name": "tracing",
       "license": "MIT",
@@ -7378,6 +8549,48 @@
         }
       ],
       "version": "0.1.44"
+    },
+    "tracing-attributes 0.1.32": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "proc-macro2 1.0.106",
+            "target": "proc_macro2"
+          },
+          {
+            "id": "quote 1.0.45",
+            "target": "quote"
+          },
+          {
+            "id": "syn 3.0.10",
+            "target": "syn"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "tracing_attributes",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tracing-attributes",
+      "package_url": "https://github.com/tokio-rs/tracing",
+      "repository": {
+        "Http": {
+          "sha256": "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64",
+          "url": "https://static.crates.io/crates/tracing-attributes/0.1.32/download"
+        }
+      },
+      "targets": [
+        {
+          "ProcMacro": {
+            "crate_name": "tracing_attributes",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.32"
     },
     "tracing-core 0.1.36": {
       "common_attrs": {
@@ -7416,6 +8629,34 @@
         }
       ],
       "version": "0.1.36"
+    },
+    "try-lock 0.2.5": {
+      "common_attrs": {
+        "edition": "2015"
+      },
+      "library_target_name": "try_lock",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "try-lock",
+      "package_url": "https://github.com/seanmonstar/try-lock",
+      "repository": {
+        "Http": {
+          "sha256": "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b",
+          "url": "https://static.crates.io/crates/try-lock/0.2.5/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "try_lock",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.2.5"
     },
     "unicode-ident 1.0.24": {
       "common_attrs": {
@@ -7703,6 +8944,40 @@
         }
       ],
       "version": "2.5.0"
+    },
+    "want 0.3.2": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "try-lock 0.2.5",
+            "target": "try_lock"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "want",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "want",
+      "package_url": "https://github.com/seanmonstar/want",
+      "repository": {
+        "Http": {
+          "sha256": "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b",
+          "url": "https://static.crates.io/crates/want/0.3.2/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "want",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.3.2"
     },
     "wasi 0.11.1+wasi-snapshot-preview1": {
       "common_attrs": {
@@ -9716,11 +10991,13 @@
   },
   "direct_deps": [
     "bindgen 0.73.2",
+    "envoy-types 0.8.0",
     "hickory-resolver 0.26.3",
     "httparse 1.10.1",
     "libc 0.2.183",
     "libloading 0.8.9",
     "mockall 0.15.0",
+    "prost 0.14.6",
     "serde 1.0.228",
     "serde_json 1.0.149",
     "smallvec 1.16.3",

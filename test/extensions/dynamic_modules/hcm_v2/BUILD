@@ -26,10 +26,11 @@ envoy_rust_static_module(
     edition = "2021",
     module_name = "hcm_v2",
     deps = [
+        "@envoy_rust_crate_index//:envoy-types",
         "@envoy_rust_crate_index//:httparse",
         "@envoy_rust_crate_index//:libc",
         "@envoy_rust_crate_index//:libloading",
-        "@envoy_rust_crate_index//:serde",
+        "@envoy_rust_crate_index//:prost",
         "@envoy_rust_crate_index//:serde_json",
         "@envoy_rust_crate_index//:uuid",
     ],
@@ -58,7 +59,10 @@ envoy_extension_cc_dyn_module_test(
         "//source/extensions/filters/network/dynamic_modules:config",
         "//source/extensions/filters/network/tcp_proxy:config",
         "//test/integration:integration_lib",
+        "@envoy_api//envoy/extensions/filters/http/dynamic_modules/v3:pkg_cc_proto",
+        "@envoy_api//envoy/extensions/filters/http/router/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/filters/network/dynamic_modules/v3:pkg_cc_proto",
+        "@envoy_api//envoy/extensions/filters/network/http_connection_manager/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/filters/network/tcp_proxy/v3:pkg_cc_proto",
     ],
 )

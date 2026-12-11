@@ -8,10 +8,11 @@ repository = "https://github.com/envoyproxy/envoy"
 [dependencies]
 envoy-proxy-dynamic-modules-rust-sdk = { path = "../../../../../source/extensions/dynamic_modules/sdk/rust" }
 # The crates that HCM v2 (//test/extensions/dynamic_modules/hcm_v2) depends on.
+envoy-types = "0.8"
 httparse = "1.10"
 libc = "0.2"
 libloading = "0.8"
-serde = { version = "1", features = ["derive"] }
+prost = "0.14"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 
