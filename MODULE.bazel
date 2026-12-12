@@ -547,9 +547,9 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 http_archive(
     name = "hcm_v2",
     build_file = "//test/extensions/dynamic_modules/hcm_v2:hcm_v2.BUILD",
-    sha256 = "13bc9b484bc5cc3b6c29d672389b0eafbda462bf1130536d319563358dfa4147",
-    strip_prefix = "hcmv2-ab8ca17c79cae4bc0cd1d54c4e8d6cc289a9c44b",
-    urls = ["https://github.com/mathetake/hcmv2/archive/ab8ca17c79cae4bc0cd1d54c4e8d6cc289a9c44b.tar.gz"],
+    sha256 = "f5c777b9ce5ce300b477c2507821313949d5be44e21628cfe59731b1a965c905",
+    strip_prefix = "hcmv2-a2bafb0b0d22649f1d63577f78a9cc3bb0a29ad9",
+    urls = ["https://github.com/mathetake/hcmv2/archive/a2bafb0b0d22649f1d63577f78a9cc3bb0a29ad9.tar.gz"],
 )
 
 wasm_cargo = use_extension("//bazel:extensions.bzl", "wasm_cargo")

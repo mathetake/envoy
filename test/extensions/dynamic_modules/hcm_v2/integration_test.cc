@@ -2,7 +2,6 @@
 #include "envoy/extensions/filters/http/router/v3/router.pb.h"
 #include "envoy/extensions/filters/network/dynamic_modules/v3/dynamic_modules.pb.h"
 #include "envoy/extensions/filters/network/http_connection_manager/v3/http_connection_manager.pb.h"
-#include "envoy/extensions/filters/network/tcp_proxy/v3/tcp_proxy.pb.h"
 
 #include "source/common/protobuf/utility.h"
 
@@ -20,13 +19,12 @@ using DynamicModuleNetworkFilterProto =
     envoy::extensions::filters::network::dynamic_modules::v3::DynamicModuleNetworkFilter;
 using HttpConnectionManagerProto =
     envoy::extensions::filters::network::http_connection_manager::v3::HttpConnectionManager;
-using TcpProxyProto = envoy::extensions::filters::network::tcp_proxy::v3::TcpProxy;
 
 // HCM v2 (https://github.com/mathetake/hcmv2), statically linked as the "hcm_v2" module and
-// configured with an HttpConnectionManager as is. Until it is a terminal filter, it sends requests
-// upstream through tcp_proxy. Its HTTP filter is the dynamic modules filter running the recorder, a
-// shared object built against the v2 ABI, which adds x-recorder to requests and x-recorder-resp to
-// responses, and replies 403 to x-deny.
+// configured with an HttpConnectionManager as is. It is the terminal filter and takes upstream
+// connections from the TCP connection pool of cluster_0. Its HTTP filter is the dynamic modules
+// filter running the recorder, a shared object built against the v2 ABI, which adds x-recorder to
+// requests and x-recorder-resp to responses, and replies 403 to x-deny.
 constexpr absl::string_view HcmConfig = R"EOF(
 stat_prefix: hcm_v2
 route_config:
@@ -50,7 +48,7 @@ http_filters:
 class HcmV2IntegrationTest : public testing::TestWithParam<Network::Address::IpVersion>,
                              public BaseIntegrationTest {
 public:
-  HcmV2IntegrationTest() : BaseIntegrationTest(GetParam(), ConfigHelper::tcpProxyConfig()) {
+  HcmV2IntegrationTest() : BaseIntegrationTest(GetParam(), ConfigHelper::baseConfig()) {
     skip_tag_extraction_rule_check_ = true;
   }
 
@@ -60,25 +58,18 @@ public:
         TestEnvironment::substitute("{{ test_rundir }}/test/extensions/dynamic_modules/hcm_v2"), 1);
     config_helper_.addConfigModifier([](envoy::config::bootstrap::v3::Bootstrap& bootstrap) {
       auto* filter_chain =
-          bootstrap.mutable_static_resources()->mutable_listeners(0)->mutable_filter_chains(0);
-      auto tcp_proxy = filter_chain->filters(0);
-      auto tcp_proxy_config = MessageUtil::anyConvert<TcpProxyProto>(tcp_proxy.typed_config());
-      // HCM v2 hands the request to tcp_proxy as early data, before the upstream connects.
-      tcp_proxy_config.mutable_max_early_data_bytes()->set_value(65536);
-      std::ignore = tcp_proxy.mutable_typed_config()->PackFrom(tcp_proxy_config);
-
+          bootstrap.mutable_static_resources()->mutable_listeners(0)->add_filter_chains();
       DynamicModuleNetworkFilterProto hcm_v2;
       hcm_v2.mutable_dynamic_module_config()->set_name("hcm_v2");
       hcm_v2.set_filter_name("hcm_v2");
+      hcm_v2.set_terminal_filter(true);
       HttpConnectionManagerProto hcm_config;
       TestUtility::loadFromYaml(std::string(HcmConfig), hcm_config);
       std::ignore = hcm_v2.mutable_filter_config()->PackFrom(hcm_config);
 
-      filter_chain->clear_filters();
       auto* filter = filter_chain->add_filters();
       filter->set_name("envoy.filters.network.dynamic_modules");
       std::ignore = filter->mutable_typed_config()->PackFrom(hcm_v2);
-      filter_chain->add_filters()->CopyFrom(tcp_proxy);
     });
     BaseIntegrationTest::initialize();
   }
@@ -104,6 +95,39 @@ TEST_P(HcmV2IntegrationTest, RequestAndResponseGoThroughTheFilter) {
   client->waitForData("\r\n\r\nok", false);
   EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 200 OK\r\n"));
   EXPECT_THAT(client->data(), testing::HasSubstr("\r\nx-recorder-resp: 1\r\n"));
+
+  // The upstream connection went back to the pool and carries the next request.
+  client->clearData();
+  ASSERT_TRUE(client->write("GET /next HTTP/1.1\r\nhost: example.com\r\n\r\n"));
+  ASSERT_TRUE(upstream->waitForData(
+      FakeRawConnection::waitForInexactMatch("GET /next HTTP/1.1\r\n"), &request));
+  ASSERT_TRUE(upstream->write("HTTP/1.1 204 No Content\r\n\r\n"));
+  client->waitForData("\r\n\r\n", false);
+  EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 204 No Content\r\n"));
+  client->close();
+}
+
+TEST_P(HcmV2IntegrationTest, UpstreamResetGetsTheRoutersReply) {
+  initialize();
+  IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
+  ASSERT_TRUE(client->write("GET / HTTP/1.1\r\nhost: example.com\r\n\r\n"));
+
+  FakeRawConnectionPtr upstream;
+  ASSERT_TRUE(fake_upstreams_[0]->waitForRawConnection(upstream));
+  ASSERT_TRUE(upstream->waitForData(FakeRawConnection::waitForInexactMatch("\r\n\r\n")));
+  ASSERT_TRUE(upstream->close());
+  client->waitForData("reset reason: connection termination", false);
+  EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 503 Service Unavailable\r\n"));
+
+  // The downstream connection stays open, and the next request gets a new upstream connection.
+  client->clearData();
+  ASSERT_TRUE(client->write("GET / HTTP/1.1\r\nhost: example.com\r\n\r\n"));
+  FakeRawConnectionPtr next;
+  ASSERT_TRUE(fake_upstreams_[0]->waitForRawConnection(next));
+  ASSERT_TRUE(next->waitForData(FakeRawConnection::waitForInexactMatch("\r\n\r\n")));
+  ASSERT_TRUE(next->write("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"));
+  client->waitForData("\r\n\r\n", false);
+  EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 200 OK\r\n"));
   client->close();
 }
 
