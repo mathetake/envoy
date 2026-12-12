@@ -1403,7 +1403,7 @@ WEAK_STUB(envoy_dynamic_module_type_network_filter_upstream_connect_result,
           envoy_dynamic_module_callback_network_filter_upstream_connect,
           envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
-          envoy_dynamic_module_type_module_buffer, uint64_t*,
+          envoy_dynamic_module_type_module_buffer, const uint64_t*, uint64_t*,
           envoy_dynamic_module_type_network_filter_upstream_failure_reason*)
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_write, false,
@@ -1418,6 +1418,14 @@ WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_close, fal
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_read_disable, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t, bool)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_get_host, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_envoy_buffer*, envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_get_local_address, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_envoy_buffer*)
 
 WEAK_STUB(envoy_dynamic_module_type_metrics_result,
           envoy_dynamic_module_callback_network_filter_config_define_counter,

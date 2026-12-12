@@ -18213,6 +18213,7 @@ static NETWORK_UPSTREAM_WRITES: std::sync::Mutex<Vec<(u64, Vec<u8>, bool)>> =
 pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
   _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
   cluster_name: abi::envoy_dynamic_module_type_module_buffer,
+  hash_key: *const u64,
   connection_id_out: *mut u64,
   failure_reason_out: *mut abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
 ) -> abi::envoy_dynamic_module_type_network_filter_upstream_connect_result {
@@ -18222,6 +18223,10 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
   match name {
     b"ready" => {
       unsafe { *connection_id_out = 1 };
+      R::Ready
+    },
+    b"hashed" if !hash_key.is_null() => {
+      unsafe { *connection_id_out = *hash_key };
       R::Ready
     },
     b"pending" => {
@@ -18280,6 +18285,50 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_read_dis
   connection_id == 1 && disable
 }
 
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  hostname_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  static ADDRESS: &str = "10.0.0.1:80";
+  static HOSTNAME: &str = "backend.example.com";
+  if connection_id != 1 {
+    return false;
+  }
+  unsafe {
+    *address_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: ADDRESS.as_ptr() as *mut _,
+      length: ADDRESS.len(),
+    };
+    *hostname_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: HOSTNAME.as_ptr() as *mut _,
+      length: HOSTNAME.len(),
+    };
+  }
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  static ADDRESS: &str = "10.0.0.2:5000";
+  if connection_id != 1 {
+    return false;
+  }
+  unsafe {
+    *address_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: ADDRESS.as_ptr() as *mut _,
+      length: ADDRESS.len(),
+    };
+  }
+  true
+}
+
 #[test]
 fn test_network_filter_upstream_callbacks() {
   use abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason as Reason;
@@ -18287,25 +18336,42 @@ fn test_network_filter_upstream_callbacks() {
     raw: std::ptr::null_mut(),
   };
   assert_eq!(
-    envoy_filter.upstream_connect("ready"),
+    envoy_filter.upstream_connect("ready", None),
     UpstreamConnectResult::Ready(1)
   );
   assert_eq!(
-    envoy_filter.upstream_connect("pending"),
+    envoy_filter.upstream_connect("pending", None),
     UpstreamConnectResult::Pending(2)
   );
   assert_eq!(
-    envoy_filter.upstream_connect("missing"),
+    envoy_filter.upstream_connect("missing", None),
     UpstreamConnectResult::ClusterNotFound
   );
   assert_eq!(
-    envoy_filter.upstream_connect("no_hosts"),
+    envoy_filter.upstream_connect("no_hosts", None),
     UpstreamConnectResult::NoHealthyUpstream
   );
   assert_eq!(
-    envoy_filter.upstream_connect("overflow"),
+    envoy_filter.upstream_connect("overflow", None),
     UpstreamConnectResult::Failed(Reason::Overflow)
   );
+  assert_eq!(
+    envoy_filter.upstream_connect("hashed", Some(7)),
+    UpstreamConnectResult::Ready(7)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("hashed", None),
+    UpstreamConnectResult::ClusterNotFound
+  );
+  let (address, hostname) = envoy_filter.upstream_host(1).unwrap();
+  assert_eq!(address.as_slice(), b"10.0.0.1:80");
+  assert_eq!(hostname.as_slice(), b"backend.example.com");
+  assert!(envoy_filter.upstream_host(2).is_none());
+  assert_eq!(
+    envoy_filter.upstream_local_address(1).unwrap().as_slice(),
+    b"10.0.0.2:5000"
+  );
+  assert!(envoy_filter.upstream_local_address(2).is_none());
 
   assert!(envoy_filter.upstream_write(1, b"GET", false));
   assert!(!envoy_filter.upstream_write(2, b"", true));

@@ -551,7 +551,14 @@ pub trait EnvoyNetworkFilter {
   /// a new connection or one released to the pool for reuse. The filter owns it until it is
   /// closed with [`EnvoyNetworkFilter::upstream_close`], released with
   /// [`EnvoyNetworkFilter::upstream_release`], or the filter is destroyed, which closes it.
-  fn upstream_connect<'a>(&mut self, cluster_name: &'a str) -> UpstreamConnectResult;
+  ///
+  /// The load balancer picks the host with the downstream connection, and with `hash_key` for
+  /// the load balancers that hash, such as ring hash and Maglev.
+  fn upstream_connect<'a>(
+    &mut self,
+    cluster_name: &'a str,
+    hash_key: Option<u64>,
+  ) -> UpstreamConnectResult;
 
   /// Write data to a ready upstream connection. `end_stream` closes the connection once the data
   /// is written. Returns false if the connection is not ready or unknown.
@@ -569,6 +576,15 @@ pub trait EnvoyNetworkFilter {
   /// matching enable. Returns false if the connection is not ready or unknown, or on an enable
   /// without a disable.
   fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool;
+
+  /// Get the host a ready upstream connection goes to: its address as Envoy formats it, such as
+  /// `10.0.0.1:80`, and its hostname, empty if it has none. Returns None if the connection is not
+  /// ready or unknown.
+  fn upstream_host<'a>(&'a self, connection_id: u64) -> Option<(EnvoyBuffer<'a>, EnvoyBuffer<'a>)>;
+
+  /// Get the local address of a ready upstream connection as Envoy formats it, such as
+  /// `10.0.0.1:5000`. Returns None if the connection is not ready or unknown.
+  fn upstream_local_address<'a>(&'a self, connection_id: u64) -> Option<EnvoyBuffer<'a>>;
 
   /// Increment the counter with the given id.
   fn increment_counter(
@@ -1903,7 +1919,7 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     (result, callout_id)
   }
 
-  fn upstream_connect(&mut self, cluster_name: &str) -> UpstreamConnectResult {
+  fn upstream_connect(&mut self, cluster_name: &str, hash_key: Option<u64>) -> UpstreamConnectResult {
     use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
     let mut connection_id: u64 = 0;
     let mut reason =
@@ -1912,6 +1928,7 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
       abi::envoy_dynamic_module_callback_network_filter_upstream_connect(
         self.raw,
         str_to_module_buffer(cluster_name),
+        hash_key.as_ref().map_or(std::ptr::null(), |k| k as *const u64),
         &mut connection_id,
         &mut reason,
       )
@@ -1956,6 +1973,50 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
         disable,
       )
     }
+  }
+
+  fn upstream_host(&self, connection_id: u64) -> Option<(EnvoyBuffer<'_>, EnvoyBuffer<'_>)> {
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    let mut hostname = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_get_host(
+        self.raw,
+        connection_id,
+        &mut address,
+        &mut hostname,
+      )
+    } {
+      return None;
+    }
+    Some(unsafe {
+      (
+        EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length),
+        EnvoyBuffer::new_from_raw(hostname.ptr as *const u8, hostname.length),
+      )
+    })
+  }
+
+  fn upstream_local_address(&self, connection_id: u64) -> Option<EnvoyBuffer<'_>> {
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+        self.raw,
+        connection_id,
+        &mut address,
+      )
+    } {
+      return None;
+    }
+    Some(unsafe { EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length) })
   }
 
   fn increment_counter(

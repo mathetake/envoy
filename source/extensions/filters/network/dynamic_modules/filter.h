@@ -159,7 +159,8 @@ public:
    * envoy_dynamic_module_callback_network_filter_upstream_connect.
    */
   envoy_dynamic_module_type_network_filter_upstream_connect_result
-  upstreamConnect(absl::string_view cluster_name, uint64_t& connection_id_out,
+  upstreamConnect(absl::string_view cluster_name, std::optional<uint64_t> hash_key,
+                  uint64_t& connection_id_out,
                   envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
 
   /**
@@ -178,10 +179,23 @@ public:
   bool upstreamClose(uint64_t connection_id);
 
   /**
-   * Disables or enables reading from a ready upstream connection. Returns false if the connection is
-   * not ready or unknown.
+   * Disables or enables reading from a ready upstream connection. Returns false if the connection
+   * is not ready or unknown.
    */
   bool upstreamReadDisable(uint64_t connection_id, bool disable);
+
+  /**
+   * Gets the host a ready upstream connection goes to. Returns false if the connection is not ready
+   * or unknown.
+   */
+  bool upstreamHost(uint64_t connection_id, absl::string_view& address,
+                    absl::string_view& hostname) const;
+
+  /**
+   * Gets the local address of a ready upstream connection. Returns false if the connection is not
+   * ready or unknown.
+   */
+  bool upstreamLocalAddress(uint64_t connection_id, absl::string_view& address) const;
 
   // Test-only accessor for the number of upstream connections the module holds.
   size_t upstreamConnectionCountForTest() const { return upstream_connections_.size(); }
@@ -370,6 +384,9 @@ private:
     void onBelowWriteBufferLowWatermark() override {}
 
     bool ready() const { return conn_data_ != nullptr; }
+    // The host and the connection of a ready connection.
+    const Upstream::HostDescription& host() const { return *host_; }
+    const Network::Connection& connection() const { return conn_data_->connection(); }
     // Cancels a pending connection or closes a ready one, without telling the module.
     void closeQuietly();
     // Returns a ready connection to the pool, undoing the read disables of the module.
@@ -387,6 +404,7 @@ private:
     DynamicModuleNetworkFilter* filter_;
     const uint64_t id_;
     Tcp::ConnectionPool::ConnectionDataPtr conn_data_;
+    Upstream::HostDescriptionConstSharedPtr host_;
     uint32_t read_disable_count_ = 0;
   };
 

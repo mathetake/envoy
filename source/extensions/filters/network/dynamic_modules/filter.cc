@@ -2,7 +2,10 @@
 
 #include "envoy/upstream/thread_local_cluster.h"
 
+#include "source/common/network/transport_socket_options_impl.h"
+#include "source/common/network/upstream_socket_options_filter_state.h"
 #include "source/common/stream_info/stream_id_provider_impl.h"
+#include "source/common/upstream/load_balancer_context_base.h"
 
 #include "absl/container/inlined_vector.h"
 
@@ -480,17 +483,57 @@ void DynamicModuleNetworkFilter::HttpCalloutCallback::onFailure(
   filter->http_callouts_.erase(callout_id);
 }
 
+namespace {
+
+// Picks the host with the downstream connection and the hash key of the module, and connects with
+// the upstream socket and transport socket options of the connection's filter state, as the router
+// and the TCP proxy do.
+class UpstreamLoadBalancerContext : public Upstream::LoadBalancerContextBase {
+public:
+  UpstreamLoadBalancerContext(const Network::Connection& connection,
+                              std::optional<uint64_t> hash_key)
+      : connection_(connection), hash_key_(hash_key),
+        transport_socket_options_(Network::TransportSocketOptionsUtility::fromFilterState(
+            connection.streamInfo().filterState())) {
+    if (const auto* options = connection.streamInfo()
+                                  .filterState()
+                                  .getDataReadOnly<Network::UpstreamSocketOptionsFilterState>(
+                                      Network::UpstreamSocketOptionsFilterState::key());
+        options != nullptr) {
+      socket_options_ = options->value();
+    }
+  }
+
+  std::optional<uint64_t> computeHashKey() override { return hash_key_; }
+  const Network::Connection* downstreamConnection() const override { return &connection_; }
+  Network::Socket::OptionsSharedPtr upstreamSocketOptions() const override {
+    return socket_options_;
+  }
+  Network::TransportSocketOptionsConstSharedPtr upstreamTransportSocketOptions() const override {
+    return transport_socket_options_;
+  }
+
+private:
+  const Network::Connection& connection_;
+  const std::optional<uint64_t> hash_key_;
+  const Network::TransportSocketOptionsConstSharedPtr transport_socket_options_;
+  Network::Socket::OptionsSharedPtr socket_options_;
+};
+
+} // namespace
+
 envoy_dynamic_module_type_network_filter_upstream_connect_result
 DynamicModuleNetworkFilter::upstreamConnect(
-    absl::string_view cluster_name, uint64_t& connection_id_out,
+    absl::string_view cluster_name, std::optional<uint64_t> hash_key, uint64_t& connection_id_out,
     envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out) {
   Upstream::ThreadLocalCluster* cluster =
       config_->cluster_manager_.getThreadLocalCluster(cluster_name);
   if (cluster == nullptr) {
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound;
   }
+  UpstreamLoadBalancerContext context(read_callbacks_->connection(), hash_key);
   std::optional<Upstream::TcpPoolData> pool =
-      cluster->tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+      cluster->tcpConnPool(Upstream::ResourcePriority::Default, &context);
   if (!pool.has_value()) {
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream;
   }
@@ -555,6 +598,28 @@ bool DynamicModuleNetworkFilter::upstreamReadDisable(uint64_t connection_id, boo
   return it->second->readDisable(disable);
 }
 
+bool DynamicModuleNetworkFilter::upstreamHost(uint64_t connection_id, absl::string_view& address,
+                                              absl::string_view& hostname) const {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end() || !it->second->ready()) {
+    return false;
+  }
+  const Upstream::HostDescription& host = it->second->host();
+  address = host.address()->asStringView();
+  hostname = host.hostname();
+  return true;
+}
+
+bool DynamicModuleNetworkFilter::upstreamLocalAddress(uint64_t connection_id,
+                                                      absl::string_view& address) const {
+  auto it = upstream_connections_.find(connection_id);
+  if (it == upstream_connections_.end() || !it->second->ready()) {
+    return false;
+  }
+  address = it->second->connection().connectionInfoProvider().localAddress()->asStringView();
+  return true;
+}
+
 void DynamicModuleNetworkFilter::removeUpstreamConnection(uint64_t connection_id) {
   auto it = upstream_connections_.find(connection_id);
   if (it == upstream_connections_.end()) {
@@ -605,9 +670,11 @@ void DynamicModuleNetworkFilter::UpstreamConnection::onPoolFailure(
 }
 
 void DynamicModuleNetworkFilter::UpstreamConnection::onPoolReady(
-    Tcp::ConnectionPool::ConnectionDataPtr&& conn_data, Upstream::HostDescriptionConstSharedPtr) {
+    Tcp::ConnectionPool::ConnectionDataPtr&& conn_data,
+    Upstream::HostDescriptionConstSharedPtr host) {
   handle_ = nullptr;
   conn_data_ = std::move(conn_data);
+  host_ = std::move(host);
   conn_data_->addUpstreamCallbacks(*this);
   if (connecting_inline_) {
     return;

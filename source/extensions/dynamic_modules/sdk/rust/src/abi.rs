@@ -5761,8 +5761,12 @@ unsafe extern "C" {
  be a new one or one that was released to the pool for reuse. The filter owns the connection
  until the module closes or releases it, or the filter is destroyed, which closes it.
 
+ The load balancer picks the host with the downstream connection of the filter, and with the
+ hash key, if any, for the load balancers that hash, such as ring hash and Maglev.
+
  @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  @param cluster_name is the name of the cluster.
+ @param hash_key is the hash key for the load balancer, or null for none.
  @param connection_id_out is where the ID of the connection is stored when the result is Ready or
  Pending. The ID is unique within the filter.
  @param failure_reason_out is where the reason is stored when the result is Failed.
@@ -5770,6 +5774,7 @@ unsafe extern "C" {
     pub fn envoy_dynamic_module_callback_network_filter_upstream_connect(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         cluster_name: envoy_dynamic_module_type_module_buffer,
+        hash_key: *const u64,
         connection_id_out: *mut u64,
         failure_reason_out: *mut envoy_dynamic_module_type_network_filter_upstream_failure_reason,
     ) -> envoy_dynamic_module_type_network_filter_upstream_connect_result;
@@ -5836,6 +5841,39 @@ unsafe extern "C" {
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         connection_id: u64,
         disable: bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_get_host is called by the module to get
+ the host that a ready upstream connection goes to.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param address_out is where the address of the host is stored as Envoy formats it, such as
+ 10.0.0.1:80 or [::1]:80. The buffer is owned by Envoy and valid while the connection is.
+ @param hostname_out is where the hostname of the host is stored, empty if it has none. The
+ buffer is owned by Envoy and valid while the connection is.
+ @return true if the host was stored, false if the connection is not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+        hostname_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_get_local_address is called by the module
+ to get the local address of a ready upstream connection.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param address_out is where the address is stored as Envoy formats it, such as 10.0.0.1:5000.
+ The buffer is owned by Envoy and valid while the connection is.
+ @return true if the address was stored, false if the connection is not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
     ) -> bool;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]

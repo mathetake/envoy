@@ -1,6 +1,9 @@
 #include <functional>
 
 #include "source/common/http/message_impl.h"
+#include "source/common/network/socket_option_factory.h"
+#include "source/common/network/upstream_server_name.h"
+#include "source/common/network/upstream_socket_options_filter_state.h"
 #include "source/common/stats/isolated_store_impl.h"
 #include "source/common/stream_info/stream_id_provider_impl.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
@@ -894,7 +897,7 @@ public:
   connect(uint64_t& id, envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason,
           absl::string_view cluster = "backend") {
     return envoy_dynamic_module_callback_network_filter_upstream_connect(
-        filter_.get(), {cluster.data(), cluster.size()}, &id, &reason);
+        filter_.get(), {cluster.data(), cluster.size()}, nullptr, &id, &reason);
   }
 
   // Connects and makes the pool provide the connection later.
@@ -939,6 +942,94 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, UnknownClusterAndNoHosts) {
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream,
             connect(id, reason));
   EXPECT_EQ(0, filter_->upstreamConnectionCountForTest());
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, LoadBalancerContext) {
+  auto pool = cluster_.tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+  std::vector<std::optional<uint64_t>> hash_keys;
+  EXPECT_CALL(cluster_, tcpConnPool(Upstream::ResourcePriority::Default, testing::NotNull()))
+      .Times(2)
+      .WillRepeatedly([&](Upstream::ResourcePriority, Upstream::LoadBalancerContext* context) {
+        EXPECT_EQ(&connection_, context->downstreamConnection());
+        hash_keys.push_back(context->computeHashKey());
+        return pool;
+      });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  const uint64_t hash_key = 42;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &hash_key, &id, &reason));
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  EXPECT_THAT(hash_keys, testing::ElementsAre(std::optional<uint64_t>(42), std::nullopt));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, SocketOptionsOfTheConnectionFilterState) {
+  auto pool = cluster_.tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+  bool with_filter_state = false;
+  EXPECT_CALL(cluster_, tcpConnPool(Upstream::ResourcePriority::Default, testing::NotNull()))
+      .Times(2)
+      .WillRepeatedly([&](Upstream::ResourcePriority, Upstream::LoadBalancerContext* context) {
+        if (!with_filter_state) {
+          EXPECT_EQ(nullptr, context->upstreamSocketOptions());
+          EXPECT_EQ(nullptr, context->upstreamTransportSocketOptions());
+          return pool;
+        }
+        EXPECT_FALSE(context->upstreamSocketOptions()->empty());
+        EXPECT_EQ("backend.example.com",
+                  context->upstreamTransportSocketOptions()->serverNameOverride().value());
+        return pool;
+      });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+
+  auto& filter_state = *connection_.streamInfo().filterState();
+  filter_state.setData(Network::UpstreamSocketOptionsFilterState::key(),
+                       std::make_unique<Network::UpstreamSocketOptionsFilterState>(),
+                       StreamInfo::FilterState::LifeSpan::Connection);
+  filter_state
+      .getDataMutable<Network::UpstreamSocketOptionsFilterState>(
+          Network::UpstreamSocketOptionsFilterState::key())
+      ->addOption(Network::SocketOptionFactory::buildIpTransparentOptions());
+  filter_state.setData(Network::UpstreamServerName::key(),
+                       std::make_unique<Network::UpstreamServerName>("backend.example.com"),
+                       StreamInfo::FilterState::LifeSpan::Connection);
+  with_filter_state = true;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, HostAndLocalAddress) {
+  envoy_dynamic_module_type_envoy_buffer address = {nullptr, 0};
+  envoy_dynamic_module_type_envoy_buffer hostname = {nullptr, 0};
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  // Not until the connection is ready, and never for an unknown one.
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
+                                                                              &address, &hostname));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+      filter_.get(), id, &address));
+  cluster_.tcp_conn_pool_.host_->hostname_ = "backend.example.com";
+  EXPECT_CALL(*cluster_.tcp_conn_pool_.connection_data_, addUpstreamCallbacks(testing::_));
+  cluster_.tcp_conn_pool_.poolReady(upstream_connection_);
+
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
+                                                                             &address, &hostname));
+  EXPECT_EQ("10.0.0.1:443", absl::string_view(address.ptr, address.length));
+  EXPECT_EQ("backend.example.com", absl::string_view(hostname.ptr, hostname.length));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+      filter_.get(), id, &address));
+  EXPECT_EQ(upstream_connection_.connectionInfoProvider().localAddress()->asString(),
+            absl::string_view(address.ptr, address.length));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id + 1,
+                                                                              &address, &hostname));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+      filter_.get(), id + 1, &address));
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, PendingConnectionBecomesReady) {
