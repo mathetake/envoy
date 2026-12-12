@@ -18260,6 +18260,21 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
       };
       R::Ready
     },
+    b"override" => {
+      let length = |b: &abi::envoy_dynamic_module_type_module_buffer| {
+        if b.ptr.is_null() {
+          0
+        } else {
+          1 + b.length as u64
+        }
+      };
+      unsafe {
+        *connection_id_out = 1000 * length(&selection.request_metadata_match)
+          + 10 * length(&selection.override_host)
+          + u64::from(selection.override_host_strict)
+      };
+      R::Ready
+    },
     b"no_hosts" => R::NoHealthyUpstream,
     b"overflow" => {
       unsafe {
@@ -18431,6 +18446,28 @@ fn test_network_filter_upstream_callbacks() {
   assert_eq!(
     envoy_filter.upstream_connect("pools", &empty),
     UpstreamConnectResult::Ready(1000)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &default),
+    UpstreamConnectResult::Ready(0)
+  );
+  let request = UpstreamConnectOptions {
+    request_metadata_match: Some(b"ab".to_vec()),
+    override_host: Some("10.0.0.1:80".to_string()),
+    override_host_strict: true,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &request),
+    UpstreamConnectResult::Ready(3121)
+  );
+  let empty_host = UpstreamConnectOptions {
+    override_host: Some(String::new()),
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &empty_host),
+    UpstreamConnectResult::Ready(10)
   );
   let host = envoy_filter.upstream_host(1).unwrap();
   assert_eq!(host.address.as_slice(), b"10.0.0.1:80");

@@ -4593,6 +4593,16 @@ typedef struct envoy_dynamic_module_type_network_filter_upstream_connect_options
   // Whether to use the cluster's high priority connection pool and circuit breakers, as a route
   // with the HIGH priority does.
   bool high_priority;
+  // More metadata like metadata_match that merges over the downstream connection's, as the
+  // envoy.lb metadata of a request's dynamic metadata does in the router, or a null pointer for
+  // none.
+  envoy_dynamic_module_type_module_buffer request_metadata_match;
+  // The address of the host to pick, such as 10.0.0.1:80, before the load balancer would pick
+  // one, as a request's upstream override host is picked; or a null pointer for none.
+  envoy_dynamic_module_type_module_buffer override_host;
+  // Whether no host is picked if override_host is not one of the cluster's healthy hosts, rather
+  // than one the load balancer picks.
+  bool override_host_strict;
 } envoy_dynamic_module_type_network_filter_upstream_connect_options;
 
 /**

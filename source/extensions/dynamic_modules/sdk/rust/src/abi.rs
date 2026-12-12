@@ -4663,6 +4663,9 @@ pub struct envoy_dynamic_module_type_network_filter_upstream_connect_options {
     pub host_selection_retry_count: u32,
     pub metadata_match: envoy_dynamic_module_type_module_buffer,
     pub high_priority: bool,
+    pub request_metadata_match: envoy_dynamic_module_type_module_buffer,
+    pub override_host: envoy_dynamic_module_type_module_buffer,
+    pub override_host_strict: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -4670,7 +4673,7 @@ const _: () = {
         "Size of envoy_dynamic_module_type_network_filter_upstream_connect_options",
     ][::std::mem::size_of::<
         envoy_dynamic_module_type_network_filter_upstream_connect_options,
-    >() - 64usize];
+    >() - 104usize];
     [
         "Alignment of envoy_dynamic_module_type_network_filter_upstream_connect_options",
     ][::std::mem::align_of::<
@@ -4720,6 +4723,23 @@ const _: () = {
     ][::std::mem::offset_of!(
         envoy_dynamic_module_type_network_filter_upstream_connect_options, high_priority
     ) - 56usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::request_metadata_match",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        request_metadata_match
+    ) - 64usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::override_host",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, override_host
+    ) - 80usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::override_host_strict",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        override_host_strict
+    ) - 96usize];
 };
 #[repr(u32)]
 /** envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of

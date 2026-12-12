@@ -994,7 +994,7 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, MetadataMatchAndPriority) {
   using Picked = std::pair<Upstream::ResourcePriority, std::vector<std::string>>;
   std::vector<Picked> picked;
   EXPECT_CALL(cluster_, tcpConnPool(_, testing::NotNull()))
-      .Times(4)
+      .Times(6)
       .WillRepeatedly(
           [&](Upstream::ResourcePriority priority, Upstream::LoadBalancerContext* context) {
             std::vector<std::string> criteria;
@@ -1015,7 +1015,8 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, MetadataMatchAndPriority) {
   Protobuf::Struct route;
   (*route.mutable_fields())["version"].set_string_value("v1");
   (*route.mutable_fields())["stage"].set_string_value("prod");
-  const std::string serialized = route.SerializeAsString();
+  std::string serialized;
+  ASSERT_TRUE(route.SerializeToString(&serialized));
   envoy_dynamic_module_type_network_filter_upstream_connect_options options = {};
   options.metadata_match = {serialized.data(), serialized.size()};
   options.high_priority = true;
@@ -1039,12 +1040,62 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, MetadataMatchAndPriority) {
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
             envoy_dynamic_module_callback_network_filter_upstream_connect(
                 filter_.get(), {"backend", 7}, &options, &id, &reason));
-  EXPECT_THAT(picked, testing::ElementsAre(
-                          Picked{Upstream::ResourcePriority::Default, {}},
-                          Picked{Upstream::ResourcePriority::High, {"stage=prod", "version=v1"}},
-                          Picked{Upstream::ResourcePriority::Default, {}},
-                          Picked{Upstream::ResourcePriority::Default,
-                                 {"stage=prod", "version=v2", "zone=a"}}));
+
+  // The request's metadata merges over the connection's.
+  Protobuf::Struct request;
+  (*request.mutable_fields())["zone"].set_string_value("b");
+  std::string serialized_request;
+  ASSERT_TRUE(request.SerializeToString(&serialized_request));
+  options.request_metadata_match = {serialized_request.data(), serialized_request.size()};
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+  options.metadata_match = {nullptr, 0};
+  options.request_metadata_match = {"\xff", 1};
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+  EXPECT_THAT(
+      picked,
+      testing::ElementsAre(
+          Picked{Upstream::ResourcePriority::Default, {}},
+          Picked{Upstream::ResourcePriority::High, {"stage=prod", "version=v1"}},
+          Picked{Upstream::ResourcePriority::Default, {}},
+          Picked{Upstream::ResourcePriority::Default, {"stage=prod", "version=v2", "zone=a"}},
+          Picked{Upstream::ResourcePriority::Default, {"stage=prod", "version=v2", "zone=b"}},
+          Picked{Upstream::ResourcePriority::Default, {"version=v2", "zone=a"}}));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, OverrideHost) {
+  auto pool = cluster_.tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+  using Picked = std::optional<std::pair<std::string, bool>>;
+  std::vector<Picked> picked;
+  EXPECT_CALL(cluster_, tcpConnPool(_, testing::NotNull()))
+      .Times(3)
+      .WillRepeatedly([&](Upstream::ResourcePriority, Upstream::LoadBalancerContext* context) {
+        const auto override_host = context->overrideHostToSelect();
+        picked.push_back(override_host.has_value()
+                             ? Picked{{override_host->host, override_host->strict}}
+                             : std::nullopt);
+        return pool;
+      });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+  envoy_dynamic_module_type_network_filter_upstream_connect_options options = {};
+  options.override_host = {"10.0.0.1:80", 11};
+  options.override_host_strict = true;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+  options.override_host = {"10.0.0.2:80", 11};
+  options.override_host_strict = false;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+  EXPECT_THAT(picked, testing::ElementsAre(std::nullopt, Picked{{"10.0.0.1:80", true}},
+                                           Picked{{"10.0.0.2:80", false}}));
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, SocketOptionsOfTheConnectionFilterState) {

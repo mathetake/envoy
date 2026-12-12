@@ -282,6 +282,15 @@ pub struct UpstreamConnectOptions {
   pub metadata_match: Option<Vec<u8>>,
   /// Whether to use the cluster's high priority connection pool and circuit breakers.
   pub high_priority: bool,
+  /// More metadata like `metadata_match` that merges over the downstream connection's, as the
+  /// `envoy.lb` metadata of a request's dynamic metadata does in the router.
+  pub request_metadata_match: Option<Vec<u8>>,
+  /// The address of the host to pick, such as `10.0.0.1:80`, before the load balancer would pick
+  /// one, as a request's upstream override host is picked.
+  pub override_host: Option<String>,
+  /// Whether no host is picked if `override_host` is not one of the cluster's healthy hosts,
+  /// rather than one the load balancer picks.
+  pub override_host_strict: bool,
 }
 
 impl Default for UpstreamConnectOptions {
@@ -293,8 +302,21 @@ impl Default for UpstreamConnectOptions {
       host_selection_retry_count: 1,
       metadata_match: None,
       high_priority: false,
+      request_metadata_match: None,
+      override_host: None,
+      override_host_strict: false,
     }
   }
+}
+
+fn optional_module_buffer(b: Option<&[u8]>) -> abi::envoy_dynamic_module_type_module_buffer {
+  b.map_or(
+    abi::envoy_dynamic_module_type_module_buffer {
+      ptr: std::ptr::null(),
+      length: 0,
+    },
+    bytes_to_module_buffer,
+  )
 }
 
 /// The host of an upstream connection. See [`EnvoyNetworkFilter::upstream_host`].
@@ -1984,14 +2006,11 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
       skipped_host_ids_size: options.skipped_host_ids.len(),
       skip_canary_hosts: options.skip_canary_hosts,
       host_selection_retry_count: options.host_selection_retry_count,
-      metadata_match: options.metadata_match.as_deref().map_or(
-        abi::envoy_dynamic_module_type_module_buffer {
-          ptr: std::ptr::null(),
-          length: 0,
-        },
-        bytes_to_module_buffer,
-      ),
+      metadata_match: optional_module_buffer(options.metadata_match.as_deref()),
       high_priority: options.high_priority,
+      request_metadata_match: optional_module_buffer(options.request_metadata_match.as_deref()),
+      override_host: optional_module_buffer(options.override_host.as_deref().map(str::as_bytes)),
+      override_host_strict: options.override_host_strict,
     };
     let result = unsafe {
       abi::envoy_dynamic_module_callback_network_filter_upstream_connect(

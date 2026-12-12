@@ -512,19 +512,21 @@ public:
         socket_options != nullptr) {
       socket_options_ = socket_options->value();
     }
-    if (options != nullptr && options->metadata_match.ptr != nullptr) {
-      Protobuf::Struct metadata_match;
-      if (metadata_match.ParseFromArray(options->metadata_match.ptr,
-                                        options->metadata_match.length)) {
-        metadata_match_ = std::make_unique<Router::MetadataMatchCriteriaImpl>(metadata_match);
-      }
+    if (options != nullptr) {
+      mergeMetadataMatch(options->metadata_match);
     }
     const auto& connection_metadata = connection.streamInfo().dynamicMetadata().filter_metadata();
     if (const auto it = connection_metadata.find(Config::MetadataFilters::get().ENVOY_LB);
         it != connection_metadata.end()) {
-      metadata_match_ = metadata_match_ != nullptr
-                            ? metadata_match_->mergeMatchCriteria(it->second)
-                            : std::make_unique<Router::MetadataMatchCriteriaImpl>(it->second);
+      mergeMetadataMatch(it->second);
+    }
+    if (options != nullptr) {
+      mergeMetadataMatch(options->request_metadata_match);
+      if (options->override_host.ptr != nullptr) {
+        override_host_ =
+            OverrideHost{std::string(options->override_host.ptr, options->override_host.length),
+                         options->override_host_strict};
+      }
     }
   }
 
@@ -536,6 +538,10 @@ public:
   }
   const Router::MetadataMatchCriteria* metadataMatchCriteria() override {
     return metadata_match_.get();
+  }
+  OptRef<const OverrideHost> overrideHostToSelect() const override {
+    return override_host_.has_value() ? makeOptRef<const OverrideHost>(*override_host_)
+                                      : OptRef<const OverrideHost>();
   }
   bool shouldSelectAnotherHost(const Upstream::Host& host) override {
     if (options_ == nullptr) {
@@ -563,11 +569,24 @@ public:
   }
 
 private:
+  void mergeMetadataMatch(envoy_dynamic_module_type_module_buffer serialized) {
+    Protobuf::Struct metadata;
+    if (serialized.ptr != nullptr && metadata.ParseFromArray(serialized.ptr, serialized.length)) {
+      mergeMetadataMatch(metadata);
+    }
+  }
+  void mergeMetadataMatch(const Protobuf::Struct& metadata) {
+    metadata_match_ = metadata_match_ != nullptr
+                          ? metadata_match_->mergeMatchCriteria(metadata)
+                          : std::make_unique<Router::MetadataMatchCriteriaImpl>(metadata);
+  }
+
   const Network::Connection& connection_;
   const envoy_dynamic_module_type_network_filter_upstream_connect_options* const options_;
   const Network::TransportSocketOptionsConstSharedPtr transport_socket_options_;
   Network::Socket::OptionsSharedPtr socket_options_;
   Router::MetadataMatchCriteriaConstPtr metadata_match_;
+  std::optional<OverrideHost> override_host_;
 };
 
 } // namespace
