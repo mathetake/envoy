@@ -4649,65 +4649,77 @@ pub enum envoy_dynamic_module_type_network_read_disable_status {
     TransitionedToReadEnabled = 2,
     TransitionedToReadDisabled = 3,
 }
-/** envoy_dynamic_module_type_network_filter_upstream_host_selection is how the load balancer picks
- the host of an upstream connection, as the router's load balancer context does for a request and
- its retries.*/
+/** envoy_dynamic_module_type_network_filter_upstream_connect_options configures how an upstream
+ connection is obtained: how the load balancer picks the host, as the router's load balancer
+ context does for a request and its retries, and which of the cluster's connection pools is used.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq)]
-pub struct envoy_dynamic_module_type_network_filter_upstream_host_selection {
+pub struct envoy_dynamic_module_type_network_filter_upstream_connect_options {
     pub has_hash_key: bool,
     pub hash_key: u64,
     pub skipped_host_ids: *const u64,
     pub skipped_host_ids_size: usize,
     pub skip_canary_hosts: bool,
     pub host_selection_retry_count: u32,
+    pub metadata_match: envoy_dynamic_module_type_module_buffer,
+    pub high_priority: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     [
-        "Size of envoy_dynamic_module_type_network_filter_upstream_host_selection",
+        "Size of envoy_dynamic_module_type_network_filter_upstream_connect_options",
     ][::std::mem::size_of::<
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
-    >() - 40usize];
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+    >() - 64usize];
     [
-        "Alignment of envoy_dynamic_module_type_network_filter_upstream_host_selection",
+        "Alignment of envoy_dynamic_module_type_network_filter_upstream_connect_options",
     ][::std::mem::align_of::<
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
     >() - 8usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::has_hash_key",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::has_hash_key",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection, has_hash_key
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, has_hash_key
     ) - 0usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::hash_key",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::hash_key",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection, hash_key
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, hash_key
     ) - 8usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skipped_host_ids",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skipped_host_ids",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
         skipped_host_ids
     ) - 16usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skipped_host_ids_size",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skipped_host_ids_size",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
         skipped_host_ids_size
     ) - 24usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skip_canary_hosts",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skip_canary_hosts",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
         skip_canary_hosts
     ) - 32usize];
     [
-        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::host_selection_retry_count",
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::host_selection_retry_count",
     ][::std::mem::offset_of!(
-        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
         host_selection_retry_count
     ) - 36usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::metadata_match",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, metadata_match
+    ) - 40usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::high_priority",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, high_priority
+    ) - 56usize];
 };
 #[repr(u32)]
 /** envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of
@@ -5821,13 +5833,13 @@ unsafe extern "C" {
  be a new one or one that was released to the pool for reuse. The filter owns the connection
  until the module closes or releases it, or the filter is destroyed, which closes it.
 
- The load balancer picks the host with the downstream connection of the filter and the host
- selection, if any.
+ The load balancer picks the host with the downstream connection of the filter and the options,
+ if any.
 
  @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  @param cluster_name is the name of the cluster.
- @param host_selection is how the load balancer picks the host, or null for its defaults. See
- envoy_dynamic_module_type_network_filter_upstream_host_selection.
+ @param options configures how the connection is obtained, or null for the defaults. See
+ envoy_dynamic_module_type_network_filter_upstream_connect_options.
  @param connection_id_out is where the ID of the connection is stored when the result is Ready or
  Pending. The ID is unique within the filter.
  @param failure_reason_out is where the reason is stored when the result is Failed.
@@ -5835,7 +5847,7 @@ unsafe extern "C" {
     pub fn envoy_dynamic_module_callback_network_filter_upstream_connect(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         cluster_name: envoy_dynamic_module_type_module_buffer,
-        host_selection: *const envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        options: *const envoy_dynamic_module_type_network_filter_upstream_connect_options,
         connection_id_out: *mut u64,
         failure_reason_out: *mut envoy_dynamic_module_type_network_filter_upstream_failure_reason,
     ) -> envoy_dynamic_module_type_network_filter_upstream_connect_result;
@@ -5916,7 +5928,7 @@ unsafe extern "C" {
  @param hostname_out is where the hostname of the host is stored, empty if it has none. The
  buffer is owned by Envoy and valid while the connection is.
  @param host_id_out is where an ID of the host is stored, which is unique among the hosts that
- exist, for envoy_dynamic_module_type_network_filter_upstream_host_selection.
+ exist, for envoy_dynamic_module_type_network_filter_upstream_connect_options.
  @return true if the host was stored, false if the connection is unknown.*/
     pub fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,

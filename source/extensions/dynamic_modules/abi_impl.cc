@@ -1404,7 +1404,7 @@ WEAK_STUB(envoy_dynamic_module_type_network_filter_upstream_connect_result,
           envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
           envoy_dynamic_module_type_module_buffer,
-          const envoy_dynamic_module_type_network_filter_upstream_host_selection*, uint64_t*,
+          const envoy_dynamic_module_type_network_filter_upstream_connect_options*, uint64_t*,
           envoy_dynamic_module_type_network_filter_upstream_failure_reason*)
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_write, false,

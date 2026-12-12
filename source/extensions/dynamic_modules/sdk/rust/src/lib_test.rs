@@ -18213,14 +18213,14 @@ static NETWORK_UPSTREAM_WRITES: std::sync::Mutex<Vec<(u64, Vec<u8>, bool)>> =
 pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
   _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
   cluster_name: abi::envoy_dynamic_module_type_module_buffer,
-  host_selection: *const abi::envoy_dynamic_module_type_network_filter_upstream_host_selection,
+  options: *const abi::envoy_dynamic_module_type_network_filter_upstream_connect_options,
   connection_id_out: *mut u64,
   failure_reason_out: *mut abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
 ) -> abi::envoy_dynamic_module_type_network_filter_upstream_connect_result {
   use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
   let name =
     unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
-  let selection = unsafe { &*host_selection };
+  let selection = unsafe { &*options };
   match name {
     b"ready" => {
       unsafe { *connection_id_out = 1 };
@@ -18248,6 +18248,17 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
     b"pending" => {
       unsafe { *connection_id_out = 2 };
       R::Pending
+    },
+    b"pools" => {
+      let metadata_match = &selection.metadata_match;
+      unsafe {
+        *connection_id_out = if metadata_match.ptr.is_null() {
+          0
+        } else {
+          1000 + metadata_match.length as u64
+        } + 100 * u64::from(selection.high_priority)
+      };
+      R::Ready
     },
     b"no_hosts" => R::NoHealthyUpstream,
     b"overflow" => {
@@ -18353,7 +18364,7 @@ fn test_network_filter_upstream_callbacks() {
   let mut envoy_filter = network::EnvoyNetworkFilterImpl {
     raw: std::ptr::null_mut(),
   };
-  let default = UpstreamHostSelection::default();
+  let default = UpstreamConnectOptions::default();
   assert_eq!(
     envoy_filter.upstream_connect("ready", &default),
     UpstreamConnectResult::Ready(1)
@@ -18374,7 +18385,7 @@ fn test_network_filter_upstream_callbacks() {
     envoy_filter.upstream_connect("overflow", &default),
     UpstreamConnectResult::Failed(Reason::Overflow)
   );
-  let hashed = UpstreamHostSelection {
+  let hashed = UpstreamConnectOptions {
     hash_key: Some(7),
     ..Default::default()
   };
@@ -18390,7 +18401,7 @@ fn test_network_filter_upstream_callbacks() {
     envoy_filter.upstream_connect("skipping", &default),
     UpstreamConnectResult::Ready(1000)
   );
-  let skipping = UpstreamHostSelection {
+  let skipping = UpstreamConnectOptions {
     skipped_host_ids: vec![3, 4],
     skip_canary_hosts: true,
     host_selection_retry_count: 5,
@@ -18399,6 +18410,27 @@ fn test_network_filter_upstream_callbacks() {
   assert_eq!(
     envoy_filter.upstream_connect("skipping", &skipping),
     UpstreamConnectResult::Ready(5107)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &default),
+    UpstreamConnectResult::Ready(0)
+  );
+  let pools = UpstreamConnectOptions {
+    metadata_match: Some(b"abc".to_vec()),
+    high_priority: true,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &pools),
+    UpstreamConnectResult::Ready(1103)
+  );
+  let empty = UpstreamConnectOptions {
+    metadata_match: Some(Vec::new()),
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &empty),
+    UpstreamConnectResult::Ready(1000)
   );
   let host = envoy_filter.upstream_host(1).unwrap();
   assert_eq!(host.address.as_slice(), b"10.0.0.1:80");

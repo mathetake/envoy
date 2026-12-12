@@ -4567,11 +4567,11 @@ typedef enum envoy_dynamic_module_type_network_read_disable_status {
 } envoy_dynamic_module_type_network_read_disable_status;
 
 /**
- * envoy_dynamic_module_type_network_filter_upstream_host_selection is how the load balancer picks
- * the host of an upstream connection, as the router's load balancer context does for a request and
- * its retries.
+ * envoy_dynamic_module_type_network_filter_upstream_connect_options configures how an upstream
+ * connection is obtained: how the load balancer picks the host, as the router's load balancer
+ * context does for a request and its retries, and which of the cluster's connection pools is used.
  */
-typedef struct envoy_dynamic_module_type_network_filter_upstream_host_selection {
+typedef struct envoy_dynamic_module_type_network_filter_upstream_connect_options {
   // Whether hash_key is set.
   bool has_hash_key;
   // The hash key for the load balancers that hash, such as ring hash and Maglev.
@@ -4585,7 +4585,15 @@ typedef struct envoy_dynamic_module_type_network_filter_upstream_host_selection 
   // How many more times the load balancer may pick a host after picking one to skip. It keeps the
   // last one it picks.
   uint32_t host_selection_retry_count;
-} envoy_dynamic_module_type_network_filter_upstream_host_selection;
+  // The metadata the subset load balancer matches hosts with, as a serialized
+  // google.protobuf.Struct such as a route's metadata_match has under envoy.lb, or a null pointer
+  // for none. Bytes that do not parse are taken as none. The envoy.lb metadata of the downstream
+  // connection's dynamic metadata merges over it, as the router does.
+  envoy_dynamic_module_type_module_buffer metadata_match;
+  // Whether to use the cluster's high priority connection pool and circuit breakers, as a route
+  // with the HIGH priority does.
+  bool high_priority;
+} envoy_dynamic_module_type_network_filter_upstream_connect_options;
 
 /**
  * envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of
@@ -5672,13 +5680,13 @@ envoy_dynamic_module_callback_network_filter_http_callout(
  * be a new one or one that was released to the pool for reuse. The filter owns the connection
  * until the module closes or releases it, or the filter is destroyed, which closes it.
  *
- * The load balancer picks the host with the downstream connection of the filter and the host
- * selection, if any.
+ * The load balancer picks the host with the downstream connection of the filter and the options,
+ * if any.
  *
  * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  * @param cluster_name is the name of the cluster.
- * @param host_selection is how the load balancer picks the host, or null for its defaults. See
- * envoy_dynamic_module_type_network_filter_upstream_host_selection.
+ * @param options configures how the connection is obtained, or null for the defaults. See
+ * envoy_dynamic_module_type_network_filter_upstream_connect_options.
  * @param connection_id_out is where the ID of the connection is stored when the result is Ready or
  * Pending. The ID is unique within the filter.
  * @param failure_reason_out is where the reason is stored when the result is Failed.
@@ -5689,7 +5697,7 @@ envoy_dynamic_module_type_network_filter_upstream_connect_result
 envoy_dynamic_module_callback_network_filter_upstream_connect(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer cluster_name,
-    const envoy_dynamic_module_type_network_filter_upstream_host_selection* host_selection,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
     uint64_t* connection_id_out,
     envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out);
 
@@ -5763,7 +5771,7 @@ bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
  * @param hostname_out is where the hostname of the host is stored, empty if it has none. The
  * buffer is owned by Envoy and valid while the connection is.
  * @param host_id_out is where an ID of the host is stored, which is unique among the hosts that
- * exist, for envoy_dynamic_module_type_network_filter_upstream_host_selection.
+ * exist, for envoy_dynamic_module_type_network_filter_upstream_connect_options.
  * @return true if the host was stored, false if the connection is unknown.
  */
 ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT

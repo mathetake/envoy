@@ -158,11 +158,11 @@ public:
    * Gets a connection to a host of the cluster from its TCP connection pool. See
    * envoy_dynamic_module_callback_network_filter_upstream_connect.
    */
-  envoy_dynamic_module_type_network_filter_upstream_connect_result upstreamConnect(
-      absl::string_view cluster_name,
-      const envoy_dynamic_module_type_network_filter_upstream_host_selection* host_selection,
-      uint64_t& connection_id_out,
-      envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
+  envoy_dynamic_module_type_network_filter_upstream_connect_result
+  upstreamConnect(absl::string_view cluster_name,
+                  const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+                  uint64_t& connection_id_out,
+                  envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
 
   /**
    * Writes to a ready upstream connection. Returns false if the connection is not ready or unknown.

@@ -816,12 +816,12 @@ envoy_dynamic_module_type_network_filter_upstream_connect_result
 envoy_dynamic_module_callback_network_filter_upstream_connect(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_module_buffer cluster_name,
-    const envoy_dynamic_module_type_network_filter_upstream_host_selection* host_selection,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
     uint64_t* connection_id_out,
     envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
-  return filter->upstreamConnect(absl::string_view(cluster_name.ptr, cluster_name.length),
-                                 host_selection, *connection_id_out, *failure_reason_out);
+  return filter->upstreamConnect(absl::string_view(cluster_name.ptr, cluster_name.length), options,
+                                 *connection_id_out, *failure_reason_out);
 }
 
 bool envoy_dynamic_module_callback_network_filter_upstream_write(

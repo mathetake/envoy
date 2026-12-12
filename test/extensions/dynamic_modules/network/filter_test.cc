@@ -976,7 +976,7 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, LoadBalancerContext) {
   ASSERT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(
       filter_.get(), id, &address, &hostname, &host_id));
 
-  envoy_dynamic_module_type_network_filter_upstream_host_selection selection = {};
+  envoy_dynamic_module_type_network_filter_upstream_connect_options selection = {};
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
             envoy_dynamic_module_callback_network_filter_upstream_connect(
                 filter_.get(), {"backend", 7}, &selection, &id, &reason));
@@ -987,6 +987,64 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, LoadBalancerContext) {
   EXPECT_THAT(picked, testing::ElementsAre(Picked{std::nullopt, false, false, false, 1},
                                            Picked{std::nullopt, false, false, false, 0},
                                            Picked{42, true, true, false, 3}));
+}
+
+TEST_F(DynamicModuleNetworkFilterUpstreamTest, MetadataMatchAndPriority) {
+  auto pool = cluster_.tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
+  using Picked = std::pair<Upstream::ResourcePriority, std::vector<std::string>>;
+  std::vector<Picked> picked;
+  EXPECT_CALL(cluster_, tcpConnPool(_, testing::NotNull()))
+      .Times(4)
+      .WillRepeatedly(
+          [&](Upstream::ResourcePriority priority, Upstream::LoadBalancerContext* context) {
+            std::vector<std::string> criteria;
+            if (const auto* match = context->metadataMatchCriteria(); match != nullptr) {
+              for (const auto& criterion : match->metadataMatchCriteria()) {
+                criteria.push_back(absl::StrCat(criterion->name(), "=",
+                                                criterion->value().value().string_value()));
+              }
+            }
+            picked.emplace_back(priority, criteria);
+            return pool;
+          });
+  uint64_t id = 0;
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            connect(id, reason));
+
+  Protobuf::Struct route;
+  (*route.mutable_fields())["version"].set_string_value("v1");
+  (*route.mutable_fields())["stage"].set_string_value("prod");
+  const std::string serialized = route.SerializeAsString();
+  envoy_dynamic_module_type_network_filter_upstream_connect_options options = {};
+  options.metadata_match = {serialized.data(), serialized.size()};
+  options.high_priority = true;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+
+  // Bytes that do not parse are no metadata.
+  options.metadata_match = {"\xff", 1};
+  options.high_priority = false;
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+
+  // The connection's envoy.lb metadata merges over the module's.
+  Protobuf::Struct connection;
+  (*connection.mutable_fields())["version"].set_string_value("v2");
+  (*connection.mutable_fields())["zone"].set_string_value("a");
+  (*connection_.streamInfo().dynamicMetadata().mutable_filter_metadata())["envoy.lb"] = connection;
+  options.metadata_match = {serialized.data(), serialized.size()};
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &options, &id, &reason));
+  EXPECT_THAT(picked, testing::ElementsAre(
+                          Picked{Upstream::ResourcePriority::Default, {}},
+                          Picked{Upstream::ResourcePriority::High, {"stage=prod", "version=v1"}},
+                          Picked{Upstream::ResourcePriority::Default, {}},
+                          Picked{Upstream::ResourcePriority::Default,
+                                 {"stage=prod", "version=v2", "zone=a"}}));
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, SocketOptionsOfTheConnectionFilterState) {

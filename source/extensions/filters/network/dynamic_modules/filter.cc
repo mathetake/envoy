@@ -2,8 +2,10 @@
 
 #include "envoy/upstream/thread_local_cluster.h"
 
+#include "source/common/config/well_known_names.h"
 #include "source/common/network/transport_socket_options_impl.h"
 #include "source/common/network/upstream_socket_options_filter_state.h"
+#include "source/common/router/metadatamatchcriteria_impl.h"
 #include "source/common/stream_info/stream_id_provider_impl.h"
 #include "source/common/upstream/load_balancer_context_base.h"
 
@@ -485,54 +487,72 @@ void DynamicModuleNetworkFilter::HttpCalloutCallback::onFailure(
 
 namespace {
 
-// The ID of a host in envoy_dynamic_module_type_network_filter_upstream_host_selection. Like the
+// The ID of a host in envoy_dynamic_module_type_network_filter_upstream_connect_options. Like the
 // router's previous hosts predicate, it is the address of the host's description.
 uint64_t hostId(const Upstream::HostDescription& host) {
   return reinterpret_cast<uintptr_t>(&host);
 }
 
-// Picks the host with the downstream connection and the host selection of the module, and connects
-// with the upstream socket and transport socket options of the connection's filter state, as the
-// router and the TCP proxy do.
+// Picks the host with the downstream connection and the options of the module, and connects with
+// the upstream socket and transport socket options of the connection's filter state, as the router
+// and the TCP proxy do.
 class UpstreamLoadBalancerContext : public Upstream::LoadBalancerContextBase {
 public:
   UpstreamLoadBalancerContext(
       const Network::Connection& connection,
-      const envoy_dynamic_module_type_network_filter_upstream_host_selection* selection)
-      : connection_(connection), selection_(selection),
+      const envoy_dynamic_module_type_network_filter_upstream_connect_options* options)
+      : connection_(connection), options_(options),
         transport_socket_options_(Network::TransportSocketOptionsUtility::fromFilterState(
             connection.streamInfo().filterState())) {
-    if (const auto* options = connection.streamInfo()
-                                  .filterState()
-                                  .getDataReadOnly<Network::UpstreamSocketOptionsFilterState>(
-                                      Network::UpstreamSocketOptionsFilterState::key());
-        options != nullptr) {
-      socket_options_ = options->value();
+    if (const auto* socket_options =
+            connection.streamInfo()
+                .filterState()
+                .getDataReadOnly<Network::UpstreamSocketOptionsFilterState>(
+                    Network::UpstreamSocketOptionsFilterState::key());
+        socket_options != nullptr) {
+      socket_options_ = socket_options->value();
+    }
+    if (options != nullptr && options->metadata_match.ptr != nullptr) {
+      Protobuf::Struct metadata_match;
+      if (metadata_match.ParseFromArray(options->metadata_match.ptr,
+                                        options->metadata_match.length)) {
+        metadata_match_ = std::make_unique<Router::MetadataMatchCriteriaImpl>(metadata_match);
+      }
+    }
+    const auto& connection_metadata = connection.streamInfo().dynamicMetadata().filter_metadata();
+    if (const auto it = connection_metadata.find(Config::MetadataFilters::get().ENVOY_LB);
+        it != connection_metadata.end()) {
+      metadata_match_ = metadata_match_ != nullptr
+                            ? metadata_match_->mergeMatchCriteria(it->second)
+                            : std::make_unique<Router::MetadataMatchCriteriaImpl>(it->second);
     }
   }
 
   std::optional<uint64_t> computeHashKey() override {
-    if (selection_ == nullptr || !selection_->has_hash_key) {
+    if (options_ == nullptr || !options_->has_hash_key) {
       return std::nullopt;
     }
-    return selection_->hash_key;
+    return options_->hash_key;
+  }
+  const Router::MetadataMatchCriteria* metadataMatchCriteria() override {
+    return metadata_match_.get();
   }
   bool shouldSelectAnotherHost(const Upstream::Host& host) override {
-    if (selection_ == nullptr) {
+    if (options_ == nullptr) {
       return false;
     }
-    if (selection_->skip_canary_hosts && host.canary()) {
+    if (options_->skip_canary_hosts && host.canary()) {
       return true;
     }
-    if (selection_->skipped_host_ids == nullptr) {
+    if (options_->skipped_host_ids == nullptr) {
       return false;
     }
-    const uint64_t* end = selection_->skipped_host_ids + selection_->skipped_host_ids_size;
-    return std::find(selection_->skipped_host_ids, end, hostId(host)) != end;
+    const uint64_t* end = options_->skipped_host_ids + options_->skipped_host_ids_size;
+    return std::find(options_->skipped_host_ids, end, hostId(host)) != end;
   }
   uint32_t hostSelectionRetryCount() const override {
-    return selection_ == nullptr ? LoadBalancerContextBase::hostSelectionRetryCount()
-                                 : selection_->host_selection_retry_count;
+    return options_ == nullptr ? LoadBalancerContextBase::hostSelectionRetryCount()
+                               : options_->host_selection_retry_count;
   }
   const Network::Connection* downstreamConnection() const override { return &connection_; }
   Network::Socket::OptionsSharedPtr upstreamSocketOptions() const override {
@@ -544,9 +564,10 @@ public:
 
 private:
   const Network::Connection& connection_;
-  const envoy_dynamic_module_type_network_filter_upstream_host_selection* const selection_;
+  const envoy_dynamic_module_type_network_filter_upstream_connect_options* const options_;
   const Network::TransportSocketOptionsConstSharedPtr transport_socket_options_;
   Network::Socket::OptionsSharedPtr socket_options_;
+  Router::MetadataMatchCriteriaConstPtr metadata_match_;
 };
 
 } // namespace
@@ -554,7 +575,7 @@ private:
 envoy_dynamic_module_type_network_filter_upstream_connect_result
 DynamicModuleNetworkFilter::upstreamConnect(
     absl::string_view cluster_name,
-    const envoy_dynamic_module_type_network_filter_upstream_host_selection* host_selection,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
     uint64_t& connection_id_out,
     envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out) {
   Upstream::ThreadLocalCluster* cluster =
@@ -562,9 +583,11 @@ DynamicModuleNetworkFilter::upstreamConnect(
   if (cluster == nullptr) {
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound;
   }
-  UpstreamLoadBalancerContext context(read_callbacks_->connection(), host_selection);
-  std::optional<Upstream::TcpPoolData> pool =
-      cluster->tcpConnPool(Upstream::ResourcePriority::Default, &context);
+  UpstreamLoadBalancerContext context(read_callbacks_->connection(), options);
+  std::optional<Upstream::TcpPoolData> pool = cluster->tcpConnPool(
+      options != nullptr && options->high_priority ? Upstream::ResourcePriority::High
+                                                   : Upstream::ResourcePriority::Default,
+      &context);
   if (!pool.has_value()) {
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream;
   }

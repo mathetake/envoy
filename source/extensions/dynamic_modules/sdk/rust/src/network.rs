@@ -262,10 +262,11 @@ pub trait NetworkFilter<ENF: EnvoyNetworkFilter> {
   }
 }
 
-/// How the load balancer picks the host of an upstream connection, as the router's load balancer
-/// context does for a request and its retries.
+/// How an upstream connection is obtained: how the load balancer picks the host, as the router's
+/// load balancer context does for a request and its retries, and which of the cluster's connection
+/// pools is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpstreamHostSelection {
+pub struct UpstreamConnectOptions {
   /// The hash key for the load balancers that hash, such as ring hash and Maglev.
   pub hash_key: Option<u64>,
   /// The IDs of the hosts to pick another host instead of, as [`UpstreamHost::id`] gives them.
@@ -275,15 +276,23 @@ pub struct UpstreamHostSelection {
   /// How many more times the load balancer may pick a host after picking one to skip. It keeps the
   /// last one it picks.
   pub host_selection_retry_count: u32,
+  /// The metadata the subset load balancer matches hosts with, as a serialized
+  /// `google.protobuf.Struct` such as a route's `metadata_match` has under `envoy.lb`. The
+  /// `envoy.lb` metadata of the downstream connection's dynamic metadata merges over it.
+  pub metadata_match: Option<Vec<u8>>,
+  /// Whether to use the cluster's high priority connection pool and circuit breakers.
+  pub high_priority: bool,
 }
 
-impl Default for UpstreamHostSelection {
+impl Default for UpstreamConnectOptions {
   fn default() -> Self {
     Self {
       hash_key: None,
       skipped_host_ids: Vec::new(),
       skip_canary_hosts: false,
       host_selection_retry_count: 1,
+      metadata_match: None,
+      high_priority: false,
     }
   }
 }
@@ -296,7 +305,7 @@ pub struct UpstreamHost<'a> {
   /// The hostname, empty if the host has none.
   pub hostname: EnvoyBuffer<'a>,
   /// An ID of the host, unique among the hosts that exist, for
-  /// [`UpstreamHostSelection::skipped_host_ids`].
+  /// [`UpstreamConnectOptions::skipped_host_ids`].
   pub id: u64,
 }
 
@@ -590,11 +599,11 @@ pub trait EnvoyNetworkFilter {
   /// closed with [`EnvoyNetworkFilter::upstream_close`], released with
   /// [`EnvoyNetworkFilter::upstream_release`], or the filter is destroyed, which closes it.
   ///
-  /// The load balancer picks the host with the downstream connection and `host_selection`.
+  /// The load balancer picks the host with the downstream connection and `options`.
   fn upstream_connect<'a>(
     &mut self,
     cluster_name: &'a str,
-    host_selection: &'a UpstreamHostSelection,
+    options: &'a UpstreamConnectOptions,
   ) -> UpstreamConnectResult;
 
   /// Write data to a ready upstream connection. `end_stream` closes the connection once the data
@@ -1958,29 +1967,37 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
   fn upstream_connect(
     &mut self,
     cluster_name: &str,
-    host_selection: &UpstreamHostSelection,
+    options: &UpstreamConnectOptions,
   ) -> UpstreamConnectResult {
     use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
     let mut connection_id: u64 = 0;
     let mut reason =
       abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason::LocalConnectionFailure;
-    let selection = abi::envoy_dynamic_module_type_network_filter_upstream_host_selection {
-      has_hash_key: host_selection.hash_key.is_some(),
-      hash_key: host_selection.hash_key.unwrap_or(0),
-      skipped_host_ids: if host_selection.skipped_host_ids.is_empty() {
+    let raw_options = abi::envoy_dynamic_module_type_network_filter_upstream_connect_options {
+      has_hash_key: options.hash_key.is_some(),
+      hash_key: options.hash_key.unwrap_or(0),
+      skipped_host_ids: if options.skipped_host_ids.is_empty() {
         std::ptr::null()
       } else {
-        host_selection.skipped_host_ids.as_ptr()
+        options.skipped_host_ids.as_ptr()
       },
-      skipped_host_ids_size: host_selection.skipped_host_ids.len(),
-      skip_canary_hosts: host_selection.skip_canary_hosts,
-      host_selection_retry_count: host_selection.host_selection_retry_count,
+      skipped_host_ids_size: options.skipped_host_ids.len(),
+      skip_canary_hosts: options.skip_canary_hosts,
+      host_selection_retry_count: options.host_selection_retry_count,
+      metadata_match: options.metadata_match.as_deref().map_or(
+        abi::envoy_dynamic_module_type_module_buffer {
+          ptr: std::ptr::null(),
+          length: 0,
+        },
+        bytes_to_module_buffer,
+      ),
+      high_priority: options.high_priority,
     };
     let result = unsafe {
       abi::envoy_dynamic_module_callback_network_filter_upstream_connect(
         self.raw,
         str_to_module_buffer(cluster_name),
-        &selection,
+        &raw_options,
         &mut connection_id,
         &mut reason,
       )
