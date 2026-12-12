@@ -31,6 +31,7 @@ envoy_rust_static_module(
         "@envoy_rust_crate_index//:libc",
         "@envoy_rust_crate_index//:libloading",
         "@envoy_rust_crate_index//:prost",
+        "@envoy_rust_crate_index//:regex",
         "@envoy_rust_crate_index//:serde_json",
         "@envoy_rust_crate_index//:uuid",
     ],

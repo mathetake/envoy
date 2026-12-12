@@ -1,5 +1,5 @@
 {
-  "checksum": "57718e7d269160136fcf42a8f3be7c29786e652dbace9871617fa83fc333ce31",
+  "checksum": "114611c1685ed0da306658d23a5bd2b94d99ed7027fa502207c0783b4c5086a7",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -100,6 +100,16 @@
   "crates": {
     "aho-corasick 1.1.4": {
       "common_attrs": {
+        "crate_features": [
+          "perf-literal",
+          "std"
+        ],
+        "deps": [
+          {
+            "id": "memchr 2.8.0",
+            "target": "memchr"
+          }
+        ],
         "edition": "2021"
       },
       "library_target_name": "aho_corasick",
@@ -5914,10 +5924,33 @@
     "regex 1.12.3": {
       "common_attrs": {
         "crate_features": [
+          "default",
+          "perf",
+          "perf-backtrack",
+          "perf-cache",
+          "perf-dfa",
+          "perf-inline",
+          "perf-literal",
+          "perf-onepass",
           "std",
-          "unicode-perl"
+          "unicode",
+          "unicode-age",
+          "unicode-bool",
+          "unicode-case",
+          "unicode-gencat",
+          "unicode-perl",
+          "unicode-script",
+          "unicode-segment"
         ],
         "deps": [
+          {
+            "id": "aho-corasick 1.1.4",
+            "target": "aho_corasick"
+          },
+          {
+            "id": "memchr 2.8.0",
+            "target": "memchr"
+          },
           {
             "id": "regex-automata 0.4.14",
             "target": "regex_automata"
@@ -5958,15 +5991,37 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "dfa-onepass",
+          "hybrid",
           "meta",
+          "nfa-backtrack",
           "nfa-pikevm",
           "nfa-thompson",
+          "perf-inline",
+          "perf-literal",
+          "perf-literal-multisubstring",
+          "perf-literal-substring",
           "std",
           "syntax",
+          "unicode",
+          "unicode-age",
+          "unicode-bool",
+          "unicode-case",
+          "unicode-gencat",
           "unicode-perl",
+          "unicode-script",
+          "unicode-segment",
           "unicode-word-boundary"
         ],
         "deps": [
+          {
+            "id": "aho-corasick 1.1.4",
+            "target": "aho_corasick"
+          },
+          {
+            "id": "memchr 2.8.0",
+            "target": "memchr"
+          },
           {
             "id": "regex-syntax 0.8.10",
             "target": "regex_syntax"
@@ -6002,8 +6057,16 @@
     "regex-syntax 0.8.10": {
       "common_attrs": {
         "crate_features": [
+          "default",
           "std",
-          "unicode-perl"
+          "unicode",
+          "unicode-age",
+          "unicode-bool",
+          "unicode-case",
+          "unicode-gencat",
+          "unicode-perl",
+          "unicode-script",
+          "unicode-segment"
         ],
         "edition": "2021"
       },
@@ -7569,6 +7632,10 @@
           {
             "id": "prost 0.14.6",
             "target": "prost"
+          },
+          {
+            "id": "regex 1.12.3",
+            "target": "regex"
           },
           {
             "id": "serde_json 1.0.149",
@@ -10998,6 +11065,7 @@
     "libloading 0.8.9",
     "mockall 0.15.0",
     "prost 0.14.6",
+    "regex 1.12.3",
     "serde 1.0.228",
     "serde_json 1.0.149",
     "smallvec 1.16.3",

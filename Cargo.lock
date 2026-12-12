@@ -1547,6 +1547,7 @@ dependencies = [
  "libc",
  "libloading",
  "prost",
+ "regex",
  "serde_json",
  "uuid",
 ]

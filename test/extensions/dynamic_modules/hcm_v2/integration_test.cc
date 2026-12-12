@@ -29,9 +29,16 @@ constexpr absl::string_view HcmConfig = R"EOF(
 stat_prefix: hcm_v2
 route_config:
   virtual_hosts:
+  - name: only
+    domains: ["only.example.com"]
+    routes:
+    - match: {path: "/only"}
+      route: {cluster: cluster_0}
   - name: all
     domains: ["*"]
     routes:
+    - match: {safe_regex: {regex: "/redirect/[0-9]+"}}
+      redirect: {host_redirect: new.example.com}
     - match: {prefix: "/"}
       route: {cluster: cluster_0}
 http_filters:
@@ -138,6 +145,21 @@ TEST_P(HcmV2IntegrationTest, FilterSendsALocalReply) {
   client->waitForData("\r\n\r\ndenied", false);
   EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 403 Forbidden\r\n"));
   EXPECT_THAT(client->data(), testing::HasSubstr("\r\nx-denied: yes\r\n"));
+  client->close();
+}
+
+TEST_P(HcmV2IntegrationTest, RouteConfigurationSelectsTheReply) {
+  initialize();
+  IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
+  ASSERT_TRUE(client->write("GET /redirect/42?q=1 HTTP/1.1\r\nhost: example.com\r\n\r\n"));
+  client->waitForData("\r\n\r\n", false);
+  EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 301 Moved Permanently\r\n"));
+  EXPECT_THAT(client->data(),
+              testing::HasSubstr("\r\nlocation: http://new.example.com/redirect/42?q=1\r\n"));
+  client->clearData();
+  ASSERT_TRUE(client->write("GET / HTTP/1.1\r\nhost: only.example.com\r\n\r\n"));
+  client->waitForData("\r\n\r\n", false);
+  EXPECT_THAT(client->data(), testing::StartsWith("HTTP/1.1 404 Not Found\r\n"));
   client->close();
 }
 
