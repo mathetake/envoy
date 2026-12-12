@@ -158,10 +158,11 @@ public:
    * Gets a connection to a host of the cluster from its TCP connection pool. See
    * envoy_dynamic_module_callback_network_filter_upstream_connect.
    */
-  envoy_dynamic_module_type_network_filter_upstream_connect_result
-  upstreamConnect(absl::string_view cluster_name, std::optional<uint64_t> hash_key,
-                  uint64_t& connection_id_out,
-                  envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
+  envoy_dynamic_module_type_network_filter_upstream_connect_result upstreamConnect(
+      absl::string_view cluster_name,
+      const envoy_dynamic_module_type_network_filter_upstream_host_selection* host_selection,
+      uint64_t& connection_id_out,
+      envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
 
   /**
    * Writes to a ready upstream connection. Returns false if the connection is not ready or unknown.
@@ -185,11 +186,11 @@ public:
   bool upstreamReadDisable(uint64_t connection_id, bool disable);
 
   /**
-   * Gets the host a ready upstream connection goes to. Returns false if the connection is not ready
-   * or unknown.
+   * Gets the host of a ready or pending upstream connection and its ID. Returns false if the
+   * connection is unknown.
    */
-  bool upstreamHost(uint64_t connection_id, absl::string_view& address,
-                    absl::string_view& hostname) const;
+  bool upstreamHost(uint64_t connection_id, absl::string_view& address, absl::string_view& hostname,
+                    uint64_t& host_id) const;
 
   /**
    * Gets the local address of a ready upstream connection. Returns false if the connection is not

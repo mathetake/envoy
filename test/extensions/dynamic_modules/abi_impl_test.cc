@@ -1868,7 +1868,7 @@ WEAK_STUB(NetworkFilterUpstreamReadDisable,
           envoy_dynamic_module_callback_network_filter_upstream_read_disable(nullptr, 0, false))
 WEAK_STUB(NetworkFilterUpstreamGetHost,
           envoy_dynamic_module_callback_network_filter_upstream_get_host(nullptr, 0, nullptr,
-                                                                         nullptr))
+                                                                         nullptr, nullptr))
 WEAK_STUB(NetworkFilterUpstreamGetLocalAddress,
           envoy_dynamic_module_callback_network_filter_upstream_get_local_address(nullptr, 0,
                                                                                   nullptr))

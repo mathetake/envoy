@@ -945,24 +945,48 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, UnknownClusterAndNoHosts) {
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, LoadBalancerContext) {
+  auto host = std::make_shared<NiceMock<Upstream::MockHost>>();
+  NiceMock<Upstream::MockHost> canary;
+  NiceMock<Upstream::MockHost> other;
+  ON_CALL(*host, address())
+      .WillByDefault(testing::Return(cluster_.tcp_conn_pool_.host_->address()));
+  ON_CALL(*host, hostname()).WillByDefault(testing::ReturnRefOfCopy(std::string()));
+  ON_CALL(canary, canary()).WillByDefault(testing::Return(true));
+  ON_CALL(cluster_.tcp_conn_pool_, host()).WillByDefault(testing::Return(host));
   auto pool = cluster_.tcpConnPool(Upstream::ResourcePriority::Default, nullptr);
-  std::vector<std::optional<uint64_t>> hash_keys;
+  using Picked = std::tuple<std::optional<uint64_t>, bool, bool, bool, uint32_t>;
+  std::vector<Picked> picked;
   EXPECT_CALL(cluster_, tcpConnPool(Upstream::ResourcePriority::Default, testing::NotNull()))
-      .Times(2)
+      .Times(3)
       .WillRepeatedly([&](Upstream::ResourcePriority, Upstream::LoadBalancerContext* context) {
         EXPECT_EQ(&connection_, context->downstreamConnection());
-        hash_keys.push_back(context->computeHashKey());
+        picked.emplace_back(context->computeHashKey(), context->shouldSelectAnotherHost(*host),
+                            context->shouldSelectAnotherHost(canary),
+                            context->shouldSelectAnotherHost(other),
+                            context->hostSelectionRetryCount());
         return pool;
       });
   uint64_t id = 0;
   envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
-  const uint64_t hash_key = 42;
-  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
-            envoy_dynamic_module_callback_network_filter_upstream_connect(
-                filter_.get(), {"backend", 7}, &hash_key, &id, &reason));
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
             connect(id, reason));
-  EXPECT_THAT(hash_keys, testing::ElementsAre(std::optional<uint64_t>(42), std::nullopt));
+  envoy_dynamic_module_type_envoy_buffer address = {nullptr, 0};
+  envoy_dynamic_module_type_envoy_buffer hostname = {nullptr, 0};
+  uint64_t host_id = 0;
+  ASSERT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(
+      filter_.get(), id, &address, &hostname, &host_id));
+
+  envoy_dynamic_module_type_network_filter_upstream_host_selection selection = {};
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &selection, &id, &reason));
+  selection = {true, 42, &host_id, 1, true, 3};
+  EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+            envoy_dynamic_module_callback_network_filter_upstream_connect(
+                filter_.get(), {"backend", 7}, &selection, &id, &reason));
+  EXPECT_THAT(picked, testing::ElementsAre(Picked{std::nullopt, false, false, false, 1},
+                                           Picked{std::nullopt, false, false, false, 0},
+                                           Picked{42, true, true, false, 3}));
 }
 
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, SocketOptionsOfTheConnectionFilterState) {
@@ -1005,13 +1029,14 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, SocketOptionsOfTheConnectionFilte
 TEST_F(DynamicModuleNetworkFilterUpstreamTest, HostAndLocalAddress) {
   envoy_dynamic_module_type_envoy_buffer address = {nullptr, 0};
   envoy_dynamic_module_type_envoy_buffer hostname = {nullptr, 0};
+  uint64_t host_id = 0;
   uint64_t id = 0;
   envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
             connect(id, reason));
   // The host is known once the pool is picked, the local address once the connection is ready.
-  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
-                                                                             &address, &hostname));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(
+      filter_.get(), id, &address, &hostname, &host_id));
   EXPECT_EQ("10.0.0.1:443", absl::string_view(address.ptr, address.length));
   EXPECT_EQ("", absl::string_view(hostname.ptr, hostname.length));
   EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
@@ -1020,16 +1045,16 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, HostAndLocalAddress) {
   EXPECT_CALL(*cluster_.tcp_conn_pool_.connection_data_, addUpstreamCallbacks(testing::_));
   cluster_.tcp_conn_pool_.poolReady(upstream_connection_);
 
-  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
-                                                                             &address, &hostname));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(
+      filter_.get(), id, &address, &hostname, &host_id));
   EXPECT_EQ("10.0.0.1:443", absl::string_view(address.ptr, address.length));
   EXPECT_EQ("backend.example.com", absl::string_view(hostname.ptr, hostname.length));
   EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
       filter_.get(), id, &address));
   EXPECT_EQ(upstream_connection_.connectionInfoProvider().localAddress()->asString(),
             absl::string_view(address.ptr, address.length));
-  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id + 1,
-                                                                              &address, &hostname));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_host(
+      filter_.get(), id + 1, &address, &hostname, &host_id));
   EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
       filter_.get(), id + 1, &address));
 }

@@ -18213,20 +18213,36 @@ static NETWORK_UPSTREAM_WRITES: std::sync::Mutex<Vec<(u64, Vec<u8>, bool)>> =
 pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
   _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
   cluster_name: abi::envoy_dynamic_module_type_module_buffer,
-  hash_key: *const u64,
+  host_selection: *const abi::envoy_dynamic_module_type_network_filter_upstream_host_selection,
   connection_id_out: *mut u64,
   failure_reason_out: *mut abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
 ) -> abi::envoy_dynamic_module_type_network_filter_upstream_connect_result {
   use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
   let name =
     unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
+  let selection = unsafe { &*host_selection };
   match name {
     b"ready" => {
       unsafe { *connection_id_out = 1 };
       R::Ready
     },
-    b"hashed" if !hash_key.is_null() => {
-      unsafe { *connection_id_out = *hash_key };
+    b"hashed" if selection.has_hash_key => {
+      unsafe { *connection_id_out = selection.hash_key };
+      R::Ready
+    },
+    b"skipping" => {
+      let skipped = if selection.skipped_host_ids.is_null() {
+        &[][..]
+      } else {
+        unsafe {
+          std::slice::from_raw_parts(selection.skipped_host_ids, selection.skipped_host_ids_size)
+        }
+      };
+      unsafe {
+        *connection_id_out = skipped.iter().sum::<u64>()
+          + 100 * u64::from(selection.skip_canary_hosts)
+          + 1000 * u64::from(selection.host_selection_retry_count)
+      };
       R::Ready
     },
     b"pending" => {
@@ -18291,6 +18307,7 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_host
   connection_id: u64,
   address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
   hostname_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  host_id_out: *mut u64,
 ) -> bool {
   static ADDRESS: &str = "10.0.0.1:80";
   static HOSTNAME: &str = "backend.example.com";
@@ -18306,6 +18323,7 @@ pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_host
       ptr: HOSTNAME.as_ptr() as *mut _,
       length: HOSTNAME.len(),
     };
+    *host_id_out = 77;
   }
   true
 }
@@ -18335,37 +18353,57 @@ fn test_network_filter_upstream_callbacks() {
   let mut envoy_filter = network::EnvoyNetworkFilterImpl {
     raw: std::ptr::null_mut(),
   };
+  let default = UpstreamHostSelection::default();
   assert_eq!(
-    envoy_filter.upstream_connect("ready", None),
+    envoy_filter.upstream_connect("ready", &default),
     UpstreamConnectResult::Ready(1)
   );
   assert_eq!(
-    envoy_filter.upstream_connect("pending", None),
+    envoy_filter.upstream_connect("pending", &default),
     UpstreamConnectResult::Pending(2)
   );
   assert_eq!(
-    envoy_filter.upstream_connect("missing", None),
+    envoy_filter.upstream_connect("missing", &default),
     UpstreamConnectResult::ClusterNotFound
   );
   assert_eq!(
-    envoy_filter.upstream_connect("no_hosts", None),
+    envoy_filter.upstream_connect("no_hosts", &default),
     UpstreamConnectResult::NoHealthyUpstream
   );
   assert_eq!(
-    envoy_filter.upstream_connect("overflow", None),
+    envoy_filter.upstream_connect("overflow", &default),
     UpstreamConnectResult::Failed(Reason::Overflow)
   );
+  let hashed = UpstreamHostSelection {
+    hash_key: Some(7),
+    ..Default::default()
+  };
   assert_eq!(
-    envoy_filter.upstream_connect("hashed", Some(7)),
+    envoy_filter.upstream_connect("hashed", &hashed),
     UpstreamConnectResult::Ready(7)
   );
   assert_eq!(
-    envoy_filter.upstream_connect("hashed", None),
+    envoy_filter.upstream_connect("hashed", &default),
     UpstreamConnectResult::ClusterNotFound
   );
-  let (address, hostname) = envoy_filter.upstream_host(1).unwrap();
-  assert_eq!(address.as_slice(), b"10.0.0.1:80");
-  assert_eq!(hostname.as_slice(), b"backend.example.com");
+  assert_eq!(
+    envoy_filter.upstream_connect("skipping", &default),
+    UpstreamConnectResult::Ready(1000)
+  );
+  let skipping = UpstreamHostSelection {
+    skipped_host_ids: vec![3, 4],
+    skip_canary_hosts: true,
+    host_selection_retry_count: 5,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("skipping", &skipping),
+    UpstreamConnectResult::Ready(5107)
+  );
+  let host = envoy_filter.upstream_host(1).unwrap();
+  assert_eq!(host.address.as_slice(), b"10.0.0.1:80");
+  assert_eq!(host.hostname.as_slice(), b"backend.example.com");
+  assert_eq!(host.id, 77);
   assert!(envoy_filter.upstream_host(2).is_none());
   assert_eq!(
     envoy_filter.upstream_local_address(1).unwrap().as_slice(),

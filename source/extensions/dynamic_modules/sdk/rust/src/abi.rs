@@ -4649,6 +4649,66 @@ pub enum envoy_dynamic_module_type_network_read_disable_status {
     TransitionedToReadEnabled = 2,
     TransitionedToReadDisabled = 3,
 }
+/** envoy_dynamic_module_type_network_filter_upstream_host_selection is how the load balancer picks
+ the host of an upstream connection, as the router's load balancer context does for a request and
+ its retries.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct envoy_dynamic_module_type_network_filter_upstream_host_selection {
+    pub has_hash_key: bool,
+    pub hash_key: u64,
+    pub skipped_host_ids: *const u64,
+    pub skipped_host_ids_size: usize,
+    pub skip_canary_hosts: bool,
+    pub host_selection_retry_count: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of envoy_dynamic_module_type_network_filter_upstream_host_selection",
+    ][::std::mem::size_of::<
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+    >() - 40usize];
+    [
+        "Alignment of envoy_dynamic_module_type_network_filter_upstream_host_selection",
+    ][::std::mem::align_of::<
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+    >() - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::has_hash_key",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection, has_hash_key
+    ) - 0usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::hash_key",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection, hash_key
+    ) - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skipped_host_ids",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        skipped_host_ids
+    ) - 16usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skipped_host_ids_size",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        skipped_host_ids_size
+    ) - 24usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::skip_canary_hosts",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        skip_canary_hosts
+    ) - 32usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_host_selection::host_selection_retry_count",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_host_selection,
+        host_selection_retry_count
+    ) - 36usize];
+};
 #[repr(u32)]
 /** envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of
  envoy_dynamic_module_callback_network_filter_upstream_connect.*/
@@ -5761,12 +5821,13 @@ unsafe extern "C" {
  be a new one or one that was released to the pool for reuse. The filter owns the connection
  until the module closes or releases it, or the filter is destroyed, which closes it.
 
- The load balancer picks the host with the downstream connection of the filter, and with the
- hash key, if any, for the load balancers that hash, such as ring hash and Maglev.
+ The load balancer picks the host with the downstream connection of the filter and the host
+ selection, if any.
 
  @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  @param cluster_name is the name of the cluster.
- @param hash_key is the hash key for the load balancer, or null for none.
+ @param host_selection is how the load balancer picks the host, or null for its defaults. See
+ envoy_dynamic_module_type_network_filter_upstream_host_selection.
  @param connection_id_out is where the ID of the connection is stored when the result is Ready or
  Pending. The ID is unique within the filter.
  @param failure_reason_out is where the reason is stored when the result is Failed.
@@ -5774,7 +5835,7 @@ unsafe extern "C" {
     pub fn envoy_dynamic_module_callback_network_filter_upstream_connect(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         cluster_name: envoy_dynamic_module_type_module_buffer,
-        hash_key: *const u64,
+        host_selection: *const envoy_dynamic_module_type_network_filter_upstream_host_selection,
         connection_id_out: *mut u64,
         failure_reason_out: *mut envoy_dynamic_module_type_network_filter_upstream_failure_reason,
     ) -> envoy_dynamic_module_type_network_filter_upstream_connect_result;
@@ -5846,19 +5907,23 @@ unsafe extern "C" {
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_upstream_get_host is called by the module to get
- the host that a ready upstream connection goes to.
+ the host that a ready or pending upstream connection goes to. The load balancer picks the host
+ when the module asks for the connection.
  @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  @param connection_id is the ID of the connection.
  @param address_out is where the address of the host is stored as Envoy formats it, such as
  10.0.0.1:80 or [::1]:80. The buffer is owned by Envoy and valid while the connection is.
  @param hostname_out is where the hostname of the host is stored, empty if it has none. The
  buffer is owned by Envoy and valid while the connection is.
- @return true if the host was stored, false if the connection is not ready or unknown.*/
+ @param host_id_out is where an ID of the host is stored, which is unique among the hosts that
+ exist, for envoy_dynamic_module_type_network_filter_upstream_host_selection.
+ @return true if the host was stored, false if the connection is unknown.*/
     pub fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         connection_id: u64,
         address_out: *mut envoy_dynamic_module_type_envoy_buffer,
         hostname_out: *mut envoy_dynamic_module_type_envoy_buffer,
+        host_id_out: *mut u64,
     ) -> bool;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]

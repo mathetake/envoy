@@ -262,6 +262,44 @@ pub trait NetworkFilter<ENF: EnvoyNetworkFilter> {
   }
 }
 
+/// How the load balancer picks the host of an upstream connection, as the router's load balancer
+/// context does for a request and its retries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamHostSelection {
+  /// The hash key for the load balancers that hash, such as ring hash and Maglev.
+  pub hash_key: Option<u64>,
+  /// The IDs of the hosts to pick another host instead of, as [`UpstreamHost::id`] gives them.
+  pub skipped_host_ids: Vec<u64>,
+  /// Whether to pick another host instead of a canary host.
+  pub skip_canary_hosts: bool,
+  /// How many more times the load balancer may pick a host after picking one to skip. It keeps the
+  /// last one it picks.
+  pub host_selection_retry_count: u32,
+}
+
+impl Default for UpstreamHostSelection {
+  fn default() -> Self {
+    Self {
+      hash_key: None,
+      skipped_host_ids: Vec::new(),
+      skip_canary_hosts: false,
+      host_selection_retry_count: 1,
+    }
+  }
+}
+
+/// The host of an upstream connection. See [`EnvoyNetworkFilter::upstream_host`].
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamHost<'a> {
+  /// The address as Envoy formats it, such as `10.0.0.1:80`.
+  pub address: EnvoyBuffer<'a>,
+  /// The hostname, empty if the host has none.
+  pub hostname: EnvoyBuffer<'a>,
+  /// An ID of the host, unique among the hosts that exist, for
+  /// [`UpstreamHostSelection::skipped_host_ids`].
+  pub id: u64,
+}
+
 /// The result of [`EnvoyNetworkFilter::upstream_connect`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamConnectResult {
@@ -552,12 +590,11 @@ pub trait EnvoyNetworkFilter {
   /// closed with [`EnvoyNetworkFilter::upstream_close`], released with
   /// [`EnvoyNetworkFilter::upstream_release`], or the filter is destroyed, which closes it.
   ///
-  /// The load balancer picks the host with the downstream connection, and with `hash_key` for
-  /// the load balancers that hash, such as ring hash and Maglev.
+  /// The load balancer picks the host with the downstream connection and `host_selection`.
   fn upstream_connect<'a>(
     &mut self,
     cluster_name: &'a str,
-    hash_key: Option<u64>,
+    host_selection: &'a UpstreamHostSelection,
   ) -> UpstreamConnectResult;
 
   /// Write data to a ready upstream connection. `end_stream` closes the connection once the data
@@ -578,9 +615,8 @@ pub trait EnvoyNetworkFilter {
   fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool;
 
   /// Get the host a ready or pending upstream connection goes to, which the load balancer picks
-  /// when the connection is asked for: its address as Envoy formats it, such as `10.0.0.1:80`, and
-  /// its hostname, empty if it has none. Returns None if the connection is unknown.
-  fn upstream_host<'a>(&'a self, connection_id: u64) -> Option<(EnvoyBuffer<'a>, EnvoyBuffer<'a>)>;
+  /// when the connection is asked for. Returns None if the connection is unknown.
+  fn upstream_host<'a>(&'a self, connection_id: u64) -> Option<UpstreamHost<'a>>;
 
   /// Get the local address of a ready upstream connection as Envoy formats it, such as
   /// `10.0.0.1:5000`. Returns None if the connection is not ready or unknown.
@@ -1919,16 +1955,32 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     (result, callout_id)
   }
 
-  fn upstream_connect(&mut self, cluster_name: &str, hash_key: Option<u64>) -> UpstreamConnectResult {
+  fn upstream_connect(
+    &mut self,
+    cluster_name: &str,
+    host_selection: &UpstreamHostSelection,
+  ) -> UpstreamConnectResult {
     use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
     let mut connection_id: u64 = 0;
     let mut reason =
       abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason::LocalConnectionFailure;
+    let selection = abi::envoy_dynamic_module_type_network_filter_upstream_host_selection {
+      has_hash_key: host_selection.hash_key.is_some(),
+      hash_key: host_selection.hash_key.unwrap_or(0),
+      skipped_host_ids: if host_selection.skipped_host_ids.is_empty() {
+        std::ptr::null()
+      } else {
+        host_selection.skipped_host_ids.as_ptr()
+      },
+      skipped_host_ids_size: host_selection.skipped_host_ids.len(),
+      skip_canary_hosts: host_selection.skip_canary_hosts,
+      host_selection_retry_count: host_selection.host_selection_retry_count,
+    };
     let result = unsafe {
       abi::envoy_dynamic_module_callback_network_filter_upstream_connect(
         self.raw,
         str_to_module_buffer(cluster_name),
-        hash_key.as_ref().map_or(std::ptr::null(), |k| k as *const u64),
+        &selection,
         &mut connection_id,
         &mut reason,
       )
@@ -1975,7 +2027,7 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     }
   }
 
-  fn upstream_host(&self, connection_id: u64) -> Option<(EnvoyBuffer<'_>, EnvoyBuffer<'_>)> {
+  fn upstream_host(&self, connection_id: u64) -> Option<UpstreamHost<'_>> {
     let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
       ptr: std::ptr::null_mut(),
       length: 0,
@@ -1984,21 +2036,24 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
       ptr: std::ptr::null_mut(),
       length: 0,
     };
+    let mut id = 0;
     if !unsafe {
       abi::envoy_dynamic_module_callback_network_filter_upstream_get_host(
         self.raw,
         connection_id,
         &mut address,
         &mut hostname,
+        &mut id,
       )
     } {
       return None;
     }
     Some(unsafe {
-      (
-        EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length),
-        EnvoyBuffer::new_from_raw(hostname.ptr as *const u8, hostname.length),
-      )
+      UpstreamHost {
+        address: EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length),
+        hostname: EnvoyBuffer::new_from_raw(hostname.ptr as *const u8, hostname.length),
+        id,
+      }
     })
   }
 
