@@ -4566,6 +4566,82 @@ typedef enum envoy_dynamic_module_type_network_read_disable_status {
   envoy_dynamic_module_type_network_read_disable_status_TransitionedToReadDisabled,
 } envoy_dynamic_module_type_network_read_disable_status;
 
+/**
+ * envoy_dynamic_module_type_network_filter_upstream_connect_options configures how an upstream
+ * connection is obtained: how the load balancer picks the host, as the router's load balancer
+ * context does for a request and its retries, and which of the cluster's connection pools is used.
+ */
+typedef struct envoy_dynamic_module_type_network_filter_upstream_connect_options {
+  // Whether hash_key is set.
+  bool has_hash_key;
+  // The hash key for the load balancers that hash, such as ring hash and Maglev.
+  uint64_t hash_key;
+  // The IDs of the hosts to pick another host instead of, as
+  // envoy_dynamic_module_callback_network_filter_upstream_get_host gives them, or null if none.
+  const uint64_t* skipped_host_ids;
+  size_t skipped_host_ids_size;
+  // Whether to pick another host instead of a canary host.
+  bool skip_canary_hosts;
+  // How many more times the load balancer may pick a host after picking one to skip. It keeps the
+  // last one it picks.
+  uint32_t host_selection_retry_count;
+  // The metadata the subset load balancer matches hosts with, as a serialized
+  // google.protobuf.Struct such as a route's metadata_match has under envoy.lb, or a null pointer
+  // for none. Bytes that do not parse are taken as none. The envoy.lb metadata of the downstream
+  // connection's dynamic metadata merges over it, as the router does.
+  envoy_dynamic_module_type_module_buffer metadata_match;
+  // Whether to use the cluster's high priority connection pool and circuit breakers, as a route
+  // with the HIGH priority does.
+  bool high_priority;
+  // More metadata like metadata_match that merges over the downstream connection's, as the
+  // envoy.lb metadata of a request's dynamic metadata does in the router, or a null pointer for
+  // none.
+  envoy_dynamic_module_type_module_buffer request_metadata_match;
+  // The address of the host to pick, such as 10.0.0.1:80, before the load balancer would pick
+  // one, as a request's upstream override host is picked; or a null pointer for none.
+  envoy_dynamic_module_type_module_buffer override_host;
+  // Whether no host is picked if override_host is not one of the cluster's healthy hosts, rather
+  // than one the load balancer picks.
+  bool override_host_strict;
+} envoy_dynamic_module_type_network_filter_upstream_connect_options;
+
+/**
+ * envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of
+ * envoy_dynamic_module_callback_network_filter_upstream_connect.
+ */
+typedef enum envoy_dynamic_module_type_network_filter_upstream_connect_result {
+  // The connection pool had a connection ready, and it can be used right away. No
+  // envoy_dynamic_module_on_network_filter_upstream_ready follows.
+  envoy_dynamic_module_type_network_filter_upstream_connect_result_Ready,
+  // The connection is being established. Either
+  // envoy_dynamic_module_on_network_filter_upstream_ready
+  // or envoy_dynamic_module_on_network_filter_upstream_failure follows.
+  envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
+  // There is no cluster with the given name.
+  envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound,
+  // The cluster has no host to connect to.
+  envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream,
+  // The connection pool failed right away, for example because a circuit breaker overflowed. No
+  // envoy_dynamic_module_on_network_filter_upstream_failure follows.
+  envoy_dynamic_module_type_network_filter_upstream_connect_result_Failed,
+} envoy_dynamic_module_type_network_filter_upstream_connect_result;
+
+/**
+ * envoy_dynamic_module_type_network_filter_upstream_failure_reason is why the connection pool
+ * could not provide an upstream connection.
+ * This corresponds to `ConnectionPool::PoolFailureReason` in envoy/common/conn_pool.h.
+ */
+typedef enum envoy_dynamic_module_type_network_filter_upstream_failure_reason {
+  // A resource overflowed and policy prevented a new connection from being created.
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason_Overflow,
+  // A local connection failure took place while creating a new connection.
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason_LocalConnectionFailure,
+  // A remote connection failure took place while creating a new connection.
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason_RemoteConnectionFailure,
+  // A timeout occurred while creating a new connection.
+  envoy_dynamic_module_type_network_filter_upstream_failure_reason_Timeout,
+} envoy_dynamic_module_type_network_filter_upstream_failure_reason;
+
 // =============================================================================
 // Network Filter Event Hooks
 // =============================================================================
@@ -4768,6 +4844,72 @@ void envoy_dynamic_module_on_network_filter_above_write_buffer_high_watermark(
 void envoy_dynamic_module_on_network_filter_below_write_buffer_low_watermark(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr);
+
+/**
+ * envoy_dynamic_module_on_network_filter_upstream_ready is called when an upstream connection
+ * requested by envoy_dynamic_module_callback_network_filter_upstream_connect, which returned
+ * Pending, is ready. This hook is optional.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param filter_module_ptr is the pointer to the in-module network filter.
+ * @param connection_id is the ID that envoy_dynamic_module_callback_network_filter_upstream_connect
+ * returned.
+ */
+void envoy_dynamic_module_on_network_filter_upstream_ready(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr, uint64_t connection_id);
+
+/**
+ * envoy_dynamic_module_on_network_filter_upstream_failure is called when the connection pool fails
+ * to provide an upstream connection requested by
+ * envoy_dynamic_module_callback_network_filter_upstream_connect, which returned Pending. The
+ * connection ID is no longer valid. Envoy calls it from a later callback on the same thread. This
+ * hook is optional.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param filter_module_ptr is the pointer to the in-module network filter.
+ * @param connection_id is the ID of the connection.
+ * @param reason is why the connection pool failed.
+ * @param transport_failure_reason describes a connection failure, for example "delayed connect
+ * error: Connection refused". It is owned by Envoy, valid until the end of this hook, and may be
+ * empty.
+ */
+void envoy_dynamic_module_on_network_filter_upstream_failure(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason reason,
+    envoy_dynamic_module_type_envoy_buffer transport_failure_reason);
+
+/**
+ * envoy_dynamic_module_on_network_filter_upstream_data is called when data is read from an
+ * upstream connection. Envoy drains the data when the hook returns. This hook is optional.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param filter_module_ptr is the pointer to the in-module network filter.
+ * @param connection_id is the ID of the connection.
+ * @param chunks is the data read, owned by Envoy and valid until the end of this hook.
+ * @param chunks_size is the number of chunks.
+ * @param end_stream is true if the upstream half-closed the connection.
+ */
+void envoy_dynamic_module_on_network_filter_upstream_data(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* chunks, size_t chunks_size, bool end_stream);
+
+/**
+ * envoy_dynamic_module_on_network_filter_upstream_close is called when an upstream connection
+ * closes, unless the module closed or released it. The connection ID is no longer valid. Envoy
+ * calls it from a later callback on the same thread. This hook is optional.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param filter_module_ptr is the pointer to the in-module network filter.
+ * @param connection_id is the ID of the connection.
+ * @param event is RemoteClose or LocalClose.
+ */
+void envoy_dynamic_module_on_network_filter_upstream_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_network_filter_module_ptr filter_module_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_connection_event event);
 
 // =============================================================================
 // Network Filter Callbacks
@@ -5099,6 +5241,20 @@ ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
 void envoy_dynamic_module_callback_network_filter_close(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_network_connection_close_type close_type);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout is called by the module to
+ * set how long a close with FlushWriteAndDelay waits, after the pending data is written, for the
+ * peer to close the connection first. This is what the HTTP connection manager sets from its
+ * delayed_close_timeout. Zero, the default, makes FlushWriteAndDelay the same as FlushWrite.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param timeout_milliseconds is the delayed close timeout in milliseconds.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+void envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t timeout_milliseconds);
 
 /**
  * envoy_dynamic_module_callback_network_filter_get_connection_id is called by the module to get
@@ -5525,6 +5681,128 @@ envoy_dynamic_module_callback_network_filter_http_callout(
     envoy_dynamic_module_type_module_buffer cluster_name,
     envoy_dynamic_module_type_module_http_header* headers, size_t headers_size,
     envoy_dynamic_module_type_module_buffer body, uint64_t timeout_milliseconds);
+
+// -------------------- Network Filter Callbacks - Upstream Connections -----------------
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_connect is called by the module to get a
+ * connection to a host of the cluster from the cluster's TCP connection pool. The connection may
+ * be a new one or one that was released to the pool for reuse. The filter owns the connection
+ * until the module closes or releases it, or the filter is destroyed, which closes it.
+ *
+ * The load balancer picks the host with the downstream connection of the filter and the options,
+ * if any.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param cluster_name is the name of the cluster.
+ * @param options configures how the connection is obtained, or null for the defaults. See
+ * envoy_dynamic_module_type_network_filter_upstream_connect_options.
+ * @param connection_id_out is where the ID of the connection is stored when the result is Ready or
+ * Pending. The ID is unique within the filter.
+ * @param failure_reason_out is where the reason is stored when the result is Failed.
+ * @return the result. See envoy_dynamic_module_type_network_filter_upstream_connect_result.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+envoy_dynamic_module_type_network_filter_upstream_connect_result
+envoy_dynamic_module_callback_network_filter_upstream_connect(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+    uint64_t* connection_id_out,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_write is called by the module to write data
+ * to a ready upstream connection.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @param data is the data to write, owned by the module.
+ * @param end_stream is true to end the stream after writing. Half close is not enabled on
+ * upstream connections, so this closes the connection once the data is written.
+ * @return true if the data was written, false if the connection is not ready or unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_write(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer data, bool end_stream);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_release is called by the module to return a
+ * ready upstream connection to the connection pool, which may hand it to a later
+ * envoy_dynamic_module_callback_network_filter_upstream_connect. The module must only release a
+ * connection that is idle, with nothing more to read or write. The connection ID is no longer
+ * valid, and no hook is called for it again.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @return true if the connection was released, false if it is not ready or unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_release(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_close is called by the module to close a
+ * ready upstream connection without flushing, or to cancel a pending one. The connection ID is no
+ * longer valid, and no hook is called for it again.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @return true if the connection was closed or cancelled, false if it is unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_read_disable is called by the module to
+ * disable or enable reading from a ready upstream connection. Calls nest: each disable needs a
+ * matching enable.
+ *
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @param disable is true to disable reading, false to enable it.
+ * @return true if the call was applied, false if the connection is not ready or unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    bool disable);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_get_host is called by the module to get
+ * the host that a ready or pending upstream connection goes to. The load balancer picks the host
+ * when the module asks for the connection.
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @param address_out is where the address of the host is stored as Envoy formats it, such as
+ * 10.0.0.1:80 or [::1]:80. The buffer is owned by Envoy and valid while the connection is.
+ * @param hostname_out is where the hostname of the host is stored, empty if it has none. The
+ * buffer is owned by Envoy and valid while the connection is.
+ * @param host_id_out is where an ID of the host is stored, which is unique among the hosts that
+ * exist, for envoy_dynamic_module_type_network_filter_upstream_connect_options.
+ * @return true if the host was stored, false if the connection is unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_get_host(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out,
+    envoy_dynamic_module_type_envoy_buffer* hostname_out, uint64_t* host_id_out);
+
+/**
+ * envoy_dynamic_module_callback_network_filter_upstream_get_local_address is called by the module
+ * to get the local address of a ready upstream connection.
+ * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ * @param connection_id is the ID of the connection.
+ * @param address_out is where the address is stored as Envoy formats it, such as 10.0.0.1:5000.
+ * The buffer is owned by Envoy and valid while the connection is.
+ * @return true if the address was stored, false if the connection is not ready or unknown.
+ */
+ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
+bool envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out);
 
 // -------------------- Network Filter Callbacks - Metrics -----------------
 

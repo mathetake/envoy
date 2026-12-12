@@ -36,6 +36,9 @@ envoy_extension_cc_dyn_module_test(
     },
     deps = [
         "//source/common/http:message_lib",
+        "//source/common/network:socket_option_factory_lib",
+        "//source/common/network:upstream_server_name_lib",
+        "//source/common/network:upstream_socket_options_filter_state_lib",
         "//source/common/stats:isolated_store_lib",
         "//source/common/stream_info:stream_id_provider_lib",
         "//source/extensions/dynamic_modules:abi_impl",

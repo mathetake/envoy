@@ -577,6 +577,13 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, ContinueReading) {
 // Tests for close with all close types.
 // =============================================================================
 
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, SetDelayedCloseTimeout) {
+  EXPECT_CALL(connection_, setDelayedCloseTimeout(std::chrono::milliseconds(1500)));
+  envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(filterPtr(), 1500);
+  EXPECT_CALL(connection_, setDelayedCloseTimeout(std::chrono::milliseconds(0)));
+  envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(filterPtr(), 0);
+}
+
 TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, CloseFlushWrite) {
   EXPECT_CALL(connection_, close(Network::ConnectionCloseType::FlushWrite,
                                  absl::string_view("dynamic_module_close")));

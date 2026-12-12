@@ -1216,6 +1216,8 @@ WEAK_STUB(NetworkFilterContinueReading,
 WEAK_STUB(NetworkFilterClose,
           envoy_dynamic_module_callback_network_filter_close(
               nullptr, envoy_dynamic_module_type_network_connection_close_type_FlushWrite))
+WEAK_STUB(NetworkFilterSetDelayedCloseTimeout,
+          envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(nullptr, 0))
 WEAK_STUB(NetworkFilterDisableClose,
           envoy_dynamic_module_callback_network_filter_disable_close(nullptr, false))
 WEAK_STUB(NetworkFilterCloseWithDetails,
@@ -1852,6 +1854,24 @@ WEAK_STUB(UdpListenerFilterConfigGetLoadShedPoint,
 WEAK_STUB(NetworkFilterHttpCallout,
           envoy_dynamic_module_callback_network_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                     nullptr, 0, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterUpstreamConnect,
+          envoy_dynamic_module_callback_network_filter_upstream_connect(nullptr, {nullptr, 0},
+                                                                        nullptr, nullptr, nullptr))
+WEAK_STUB(NetworkFilterUpstreamWrite,
+          envoy_dynamic_module_callback_network_filter_upstream_write(nullptr, 0, {nullptr, 0},
+                                                                      false))
+WEAK_STUB(NetworkFilterUpstreamRelease,
+          envoy_dynamic_module_callback_network_filter_upstream_release(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamClose,
+          envoy_dynamic_module_callback_network_filter_upstream_close(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamReadDisable,
+          envoy_dynamic_module_callback_network_filter_upstream_read_disable(nullptr, 0, false))
+WEAK_STUB(NetworkFilterUpstreamGetHost,
+          envoy_dynamic_module_callback_network_filter_upstream_get_host(nullptr, 0, nullptr,
+                                                                         nullptr, nullptr))
+WEAK_STUB(NetworkFilterUpstreamGetLocalAddress,
+          envoy_dynamic_module_callback_network_filter_upstream_get_local_address(nullptr, 0,
+                                                                                  nullptr))
 WEAK_STUB(ListenerFilterHttpCallout,
           envoy_dynamic_module_callback_listener_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                      nullptr, 0, {nullptr, 0}, 0))

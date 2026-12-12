@@ -347,6 +347,13 @@ void envoy_dynamic_module_callback_network_filter_close(
   filter->connection().close(toEnvoyCloseType(close_type), "dynamic_module_close");
 }
 
+void envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t timeout_milliseconds) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  filter->connection().setDelayedCloseTimeout(std::chrono::milliseconds(timeout_milliseconds));
+}
+
 uint64_t envoy_dynamic_module_callback_network_filter_get_connection_id(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
@@ -803,6 +810,73 @@ envoy_dynamic_module_callback_network_filter_http_callout(
   // Send the callout.
   return filter->sendHttpCallout(callout_id_out, std::string(cluster_name.ptr, cluster_name.length),
                                  std::move(message), timeout_milliseconds);
+}
+
+envoy_dynamic_module_type_network_filter_upstream_connect_result
+envoy_dynamic_module_callback_network_filter_upstream_connect(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+    uint64_t* connection_id_out,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter->upstreamConnect(absl::string_view(cluster_name.ptr, cluster_name.length), options,
+                                 *connection_id_out, *failure_reason_out);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_write(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer data, bool end_stream) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Buffer::OwnedImpl buffer;
+  if (data.ptr != nullptr && data.length > 0) {
+    buffer.add(data.ptr, data.length);
+  }
+  return filter->upstreamWrite(connection_id, buffer, end_stream);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_release(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->upstreamRelease(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->upstreamClose(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    bool disable) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamReadDisable(connection_id, disable);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_get_host(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out,
+    envoy_dynamic_module_type_envoy_buffer* hostname_out, uint64_t* host_id_out) {
+  absl::string_view address;
+  absl::string_view hostname;
+  if (!static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+           ->upstreamHost(connection_id, address, hostname, *host_id_out)) {
+    return false;
+  }
+  *address_out = {const_cast<char*>(address.data()), address.size()};
+  *hostname_out = {const_cast<char*>(hostname.data()), hostname.size()};
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out) {
+  absl::string_view address;
+  if (!static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+           ->upstreamLocalAddress(connection_id, address)) {
+    return false;
+  }
+  *address_out = {const_cast<char*>(address.data()), address.size()};
+  return true;
 }
 
 namespace {
