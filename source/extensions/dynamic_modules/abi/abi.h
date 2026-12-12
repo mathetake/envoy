@@ -5731,14 +5731,15 @@ bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
 
 /**
  * envoy_dynamic_module_callback_network_filter_upstream_get_host is called by the module to get
- * the host that a ready upstream connection goes to.
+ * the host that a ready or pending upstream connection goes to. The load balancer picks the host
+ * when the module asks for the connection.
  * @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
  * @param connection_id is the ID of the connection.
  * @param address_out is where the address of the host is stored as Envoy formats it, such as
  * 10.0.0.1:80 or [::1]:80. The buffer is owned by Envoy and valid while the connection is.
  * @param hostname_out is where the hostname of the host is stored, empty if it has none. The
  * buffer is owned by Envoy and valid while the connection is.
- * @return true if the host was stored, false if the connection is not ready or unknown.
+ * @return true if the host was stored, false if the connection is unknown.
  */
 ENVOY_DYNAMIC_MODULE_CALLBACK_EXPORT
 bool envoy_dynamic_module_callback_network_filter_upstream_get_host(

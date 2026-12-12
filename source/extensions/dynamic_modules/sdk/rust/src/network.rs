@@ -577,9 +577,9 @@ pub trait EnvoyNetworkFilter {
   /// without a disable.
   fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool;
 
-  /// Get the host a ready upstream connection goes to: its address as Envoy formats it, such as
-  /// `10.0.0.1:80`, and its hostname, empty if it has none. Returns None if the connection is not
-  /// ready or unknown.
+  /// Get the host a ready or pending upstream connection goes to, which the load balancer picks
+  /// when the connection is asked for: its address as Envoy formats it, such as `10.0.0.1:80`, and
+  /// its hostname, empty if it has none. Returns None if the connection is unknown.
   fn upstream_host<'a>(&'a self, connection_id: u64) -> Option<(EnvoyBuffer<'a>, EnvoyBuffer<'a>)>;
 
   /// Get the local address of a ready upstream connection as Envoy formats it, such as

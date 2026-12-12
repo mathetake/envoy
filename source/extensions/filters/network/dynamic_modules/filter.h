@@ -367,8 +367,9 @@ private:
                              public Tcp::ConnectionPool::UpstreamCallbacks,
                              public Event::DeferredDeletable {
   public:
-    UpstreamConnection(DynamicModuleNetworkFilter& filter, uint64_t id)
-        : filter_(&filter), id_(id) {}
+    UpstreamConnection(DynamicModuleNetworkFilter& filter, uint64_t id,
+                       Upstream::HostDescriptionConstSharedPtr host)
+        : filter_(&filter), id_(id), host_(std::move(host)) {}
 
     // Tcp::ConnectionPool::Callbacks
     void onPoolFailure(ConnectionPool::PoolFailureReason reason,
@@ -384,8 +385,8 @@ private:
     void onBelowWriteBufferLowWatermark() override {}
 
     bool ready() const { return conn_data_ != nullptr; }
-    // The host and the connection of a ready connection.
-    const Upstream::HostDescription& host() const { return *host_; }
+    // The host the load balancer picked, and the connection once it is ready.
+    const Upstream::HostDescription* host() const { return host_.get(); }
     const Network::Connection& connection() const { return conn_data_->connection(); }
     // Cancels a pending connection or closes a ready one, without telling the module.
     void closeQuietly();

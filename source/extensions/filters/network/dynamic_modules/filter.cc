@@ -538,7 +538,7 @@ DynamicModuleNetworkFilter::upstreamConnect(
     return envoy_dynamic_module_type_network_filter_upstream_connect_result_NoHealthyUpstream;
   }
   const uint64_t id = next_upstream_connection_id_++;
-  auto owned = std::make_unique<UpstreamConnection>(*this, id);
+  auto owned = std::make_unique<UpstreamConnection>(*this, id, pool->host());
   UpstreamConnection& upstream = *owned;
   upstream_connections_.emplace(id, std::move(owned));
 
@@ -601,10 +601,10 @@ bool DynamicModuleNetworkFilter::upstreamReadDisable(uint64_t connection_id, boo
 bool DynamicModuleNetworkFilter::upstreamHost(uint64_t connection_id, absl::string_view& address,
                                               absl::string_view& hostname) const {
   auto it = upstream_connections_.find(connection_id);
-  if (it == upstream_connections_.end() || !it->second->ready()) {
+  if (it == upstream_connections_.end() || it->second->host() == nullptr) {
     return false;
   }
-  const Upstream::HostDescription& host = it->second->host();
+  const Upstream::HostDescription& host = *it->second->host();
   address = host.address()->asStringView();
   hostname = host.hostname();
   return true;

@@ -1009,9 +1009,11 @@ TEST_F(DynamicModuleNetworkFilterUpstreamTest, HostAndLocalAddress) {
   envoy_dynamic_module_type_network_filter_upstream_failure_reason reason;
   EXPECT_EQ(envoy_dynamic_module_type_network_filter_upstream_connect_result_Pending,
             connect(id, reason));
-  // Not until the connection is ready, and never for an unknown one.
-  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
-                                                                              &address, &hostname));
+  // The host is known once the pool is picked, the local address once the connection is ready.
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_upstream_get_host(filter_.get(), id,
+                                                                             &address, &hostname));
+  EXPECT_EQ("10.0.0.1:443", absl::string_view(address.ptr, address.length));
+  EXPECT_EQ("", absl::string_view(hostname.ptr, hostname.length));
   EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
       filter_.get(), id, &address));
   cluster_.tcp_conn_pool_.host_->hostname_ = "backend.example.com";
