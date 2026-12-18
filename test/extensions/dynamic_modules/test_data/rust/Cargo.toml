@@ -10,6 +10,7 @@ envoy-proxy-dynamic-modules-rust-sdk = { path = "../../../../../source/extension
 # The crates that HCM v2 (//test/extensions/dynamic_modules/hcm_v2) depends on.
 base64 = "0.22"
 brotli = { version = "9", default-features = false, features = ["std"] }
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 bytes = "1.11"
 envoy-types = "0.8"
 h2 = "0.4.21"

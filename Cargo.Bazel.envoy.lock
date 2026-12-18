@@ -1,5 +1,5 @@
 {
-  "checksum": "6e7802322c6627ccbca61f1517a021b73967cd8a3e586c57706bfc2b99da0e65",
+  "checksum": "76367f8a2c1844dcf93e64b4a150dd13fefc86ea5ecba796f17a01b7a2513ab6",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -8064,6 +8064,10 @@
             "target": "brotli"
           },
           {
+            "id": "brotli-decompressor 6.4.2",
+            "target": "brotli_decompressor"
+          },
+          {
             "id": "bytes 1.11.1",
             "target": "bytes"
           },
@@ -11668,6 +11672,7 @@
     "base64 0.22.1",
     "bindgen 0.73.2",
     "brotli 9.1.6",
+    "brotli-decompressor 6.4.2",
     "bytes 1.11.1",
     "envoy-types 0.8.0",
     "h2 0.4.21",

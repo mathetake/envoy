@@ -26,6 +26,7 @@ envoy_rust_static_module(
     deps = [
         "@envoy_rust_crate_index//:base64",
         "@envoy_rust_crate_index//:brotli",
+        "@envoy_rust_crate_index//:brotli-decompressor",
         "@envoy_rust_crate_index//:bytes",
         "@envoy_rust_crate_index//:envoy-types",
         "@envoy_rust_crate_index//:h2",

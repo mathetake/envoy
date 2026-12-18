@@ -442,7 +442,7 @@ hcm_v2:
   project_name: "HCM v2"
   project_desc: "HTTP connection manager dynamic module, statically linked into its integration test"
   project_url: "https://github.com/mathetake/hcmv2"
-  release_date: "2026-12-18"
+  release_date: "2026-12-19"
   use_category:
   - test_only
   license: "Apache-2.0"
