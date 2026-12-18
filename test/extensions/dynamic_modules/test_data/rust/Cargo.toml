@@ -9,7 +9,7 @@ repository = "https://github.com/envoyproxy/envoy"
 envoy-proxy-dynamic-modules-rust-sdk = { path = "../../../../../source/extensions/dynamic_modules/sdk/rust" }
 # The crates that HCM v2 (//test/extensions/dynamic_modules/hcm_v2) depends on.
 base64 = "0.22"
-brotli = { version = "9", default-features = false, features = ["std"] }
+brotlic-sys = "0.2.5"
 bytes = "1.11"
 envoy-types = "0.8"
 h2 = "0.4.21"

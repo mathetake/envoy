@@ -530,6 +530,16 @@ crate.annotation(
     repositories = ["envoy_rust_crate_index"],
     deps = ["@@zstd+//:zstd"],
 )
+# brotlic-sys would build a second copy of Brotli, whose symbols are Envoy's own Brotli's.
+crate.annotation(
+    crate = "brotlic-sys",
+    gen_build_script = "off",
+    repositories = ["envoy_rust_crate_index"],
+    deps = [
+        "@@brotli+//:brotlidec",
+        "@@brotli+//:brotlienc",
+    ],
+)
 # mlua-sys would find or build a LuaJIT of its own, whose symbols are Envoy's LuaJIT's: a module
 # that is linked into Envoy statically uses Envoy's, which is built in Lua 5.2 compatibility mode as
 # the crate's luajit52 feature expects.
@@ -552,9 +562,9 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_archive(
     name = "hcm_v2",
-    sha256 = "f52985a8a8d948e9573bc100ab934cfd7278159b7e49cdfcd3f8ff3c02c1e806",
-    strip_prefix = "hcmv2-c064ba0a500b14da19f2596952ca0a4e118f0078",
-    urls = ["https://github.com/mathetake/hcmv2/archive/c064ba0a500b14da19f2596952ca0a4e118f0078.tar.gz"],
+    sha256 = "23e85d1beaaafad0e9ef6de5cc598b68b0eed4cb17a14cea6ccd5dd58f9c8c19",
+    strip_prefix = "hcmv2-a9d7781712a40930e429e6e7bc5a325c743786d6",
+    urls = ["https://github.com/mathetake/hcmv2/archive/a9d7781712a40930e429e6e7bc5a325c743786d6.tar.gz"],
 )
 
 wasm_cargo = use_extension("//bazel:extensions.bzl", "wasm_cargo")

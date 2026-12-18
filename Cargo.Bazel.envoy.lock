@@ -1,5 +1,5 @@
 {
-  "checksum": "6e7802322c6627ccbca61f1517a021b73967cd8a3e586c57706bfc2b99da0e65",
+  "checksum": "74e0c6464668a6ccf89b77f136514771524e7f3d5cfc85fab40621454508deaa",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -136,67 +136,6 @@
         }
       ],
       "version": "1.1.4"
-    },
-    "alloc-no-stdlib 3.0.0": {
-      "common_attrs": {
-        "edition": "2015"
-      },
-      "library_target_name": "alloc_no_stdlib",
-      "license": "BSD-3-Clause",
-      "license_file": "LICENSE",
-      "license_ids": [
-        "BSD-3-Clause"
-      ],
-      "name": "alloc-no-stdlib",
-      "package_url": "https://github.com/dropbox/rust-alloc-no-stdlib",
-      "repository": {
-        "Http": {
-          "sha256": "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a",
-          "url": "https://static.crates.io/crates/alloc-no-stdlib/3.0.0/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "alloc_no_stdlib",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "3.0.0"
-    },
-    "alloc-stdlib 0.3.0": {
-      "common_attrs": {
-        "deps": [
-          {
-            "id": "alloc-no-stdlib 3.0.0",
-            "target": "alloc_no_stdlib"
-          }
-        ],
-        "edition": "2015"
-      },
-      "library_target_name": "alloc_stdlib",
-      "license": "BSD-3-Clause",
-      "license_ids": [
-        "BSD-3-Clause"
-      ],
-      "name": "alloc-stdlib",
-      "package_url": "https://github.com/dropbox/rust-alloc-no-stdlib",
-      "repository": {
-        "Http": {
-          "sha256": "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1",
-          "url": "https://static.crates.io/crates/alloc-stdlib/0.3.0/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "alloc_stdlib",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "0.3.0"
     },
     "anstyle 1.0.14": {
       "common_attrs": {
@@ -539,95 +478,38 @@
       ],
       "version": "2.11.0"
     },
-    "brotli 9.1.6": {
+    "brotlic-sys 0.2.5": {
       "common_attrs": {
-        "crate_features": [
-          "alloc-stdlib",
-          "std"
-        ],
-        "deps": [
-          {
-            "id": "alloc-no-stdlib 3.0.0",
-            "target": "alloc_no_stdlib"
-          },
-          {
-            "id": "alloc-stdlib 0.3.0",
-            "target": "alloc_stdlib"
-          },
-          {
-            "id": "brotli-decompressor 6.4.2",
-            "target": "brotli_decompressor"
-          }
-        ],
-        "edition": "2015"
+        "edition": "2021",
+        "extra_deps": [
+          "@@brotli+//:brotlidec",
+          "@@brotli+//:brotlienc"
+        ]
       },
-      "library_target_name": "brotli",
-      "license": "BSD-3-Clause AND MIT",
-      "license_file": "LICENSE.BSD-3-Clause",
+      "library_target_name": "brotlic_sys",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
       "license_ids": [
-        "BSD-3-Clause",
+        "Apache-2.0",
         "MIT"
       ],
-      "name": "brotli",
-      "package_url": "https://github.com/dropbox/rust-brotli",
+      "name": "brotlic-sys",
+      "package_url": "https://github.com/stefan-zander/brotlic",
       "repository": {
         "Http": {
-          "sha256": "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2",
-          "url": "https://static.crates.io/crates/brotli/9.1.6/download"
+          "sha256": "44564126338ef14526ee5eddb56795cde7fc432ced4f3cfc39f1ec4fe74929c8",
+          "url": "https://static.crates.io/crates/brotlic-sys/0.2.5/download"
         }
       },
       "targets": [
         {
           "Library": {
-            "crate_name": "brotli",
+            "crate_name": "brotlic_sys",
             "crate_root": "src/lib.rs"
           }
         }
       ],
-      "version": "9.1.6"
-    },
-    "brotli-decompressor 6.4.2": {
-      "common_attrs": {
-        "crate_features": [
-          "alloc-stdlib",
-          "std"
-        ],
-        "deps": [
-          {
-            "id": "alloc-no-stdlib 3.0.0",
-            "target": "alloc_no_stdlib"
-          },
-          {
-            "id": "alloc-stdlib 0.3.0",
-            "target": "alloc_stdlib"
-          }
-        ],
-        "edition": "2015"
-      },
-      "library_target_name": "brotli_decompressor",
-      "license": "BSD-3-Clause/MIT",
-      "license_file": "LICENSE",
-      "license_ids": [
-        "BSD-3-Clause",
-        "MIT"
-      ],
-      "name": "brotli-decompressor",
-      "package_url": "https://github.com/dropbox/rust-brotli-decompressor",
-      "repository": {
-        "Http": {
-          "sha256": "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2",
-          "url": "https://static.crates.io/crates/brotli-decompressor/6.4.2/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "brotli_decompressor",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "6.4.2"
+      "version": "0.2.5"
     },
     "bstr 1.14.0": {
       "common_attrs": {
@@ -8060,8 +7942,8 @@
             "target": "base64"
           },
           {
-            "id": "brotli 9.1.6",
-            "target": "brotli"
+            "id": "brotlic-sys 0.2.5",
+            "target": "brotlic_sys"
           },
           {
             "id": "bytes 1.11.1",
@@ -11667,7 +11549,7 @@
   "direct_deps": [
     "base64 0.22.1",
     "bindgen 0.73.2",
-    "brotli 9.1.6",
+    "brotlic-sys 0.2.5",
     "bytes 1.11.1",
     "envoy-types 0.8.0",
     "h2 0.4.21",

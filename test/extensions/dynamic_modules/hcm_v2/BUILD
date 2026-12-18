@@ -25,7 +25,7 @@ envoy_rust_static_module(
     module_name = "hcm_v2",
     deps = [
         "@envoy_rust_crate_index//:base64",
-        "@envoy_rust_crate_index//:brotli",
+        "@envoy_rust_crate_index//:brotlic-sys",
         "@envoy_rust_crate_index//:bytes",
         "@envoy_rust_crate_index//:envoy-types",
         "@envoy_rust_crate_index//:h2",
@@ -73,6 +73,7 @@ envoy_extension_cc_dyn_module_test(
         "//test/integration:socket_interface_swap_lib",
         "@envoy_api//envoy/extensions/access_loggers/file/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/access_loggers/grpc/v3:pkg_cc_proto",
+        "@envoy_api//envoy/extensions/compression/brotli/compressor/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/compression/zstd/compressor/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/filters/http/compressor/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/filters/http/dynamic_modules/v3:pkg_cc_proto",
@@ -81,6 +82,7 @@ envoy_extension_cc_dyn_module_test(
         "@envoy_api//envoy/extensions/filters/network/dynamic_modules/v3:pkg_cc_proto",
         "@envoy_api//envoy/extensions/filters/network/http_connection_manager/v3:pkg_cc_proto",
         "@envoy_api//envoy/service/accesslog/v3:pkg_cc_proto",
+        "@brotli//:brotlidec",
         "@zstd",
     ],
 )

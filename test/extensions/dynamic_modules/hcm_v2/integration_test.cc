@@ -1,5 +1,6 @@
 #include "envoy/extensions/access_loggers/file/v3/file.pb.h"
 #include "envoy/extensions/access_loggers/grpc/v3/als.pb.h"
+#include "envoy/extensions/compression/brotli/compressor/v3/brotli.pb.h"
 #include "envoy/extensions/compression/zstd/compressor/v3/zstd.pb.h"
 #include "envoy/extensions/filters/http/compressor/v3/compressor.pb.h"
 #include "envoy/extensions/filters/http/dynamic_modules/v3/dynamic_modules.pb.h"
@@ -18,6 +19,7 @@
 #include "test/test_common/environment.h"
 #include "test/test_common/utility.h"
 
+#include "brotli/decode.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "zstd.h"
@@ -145,13 +147,18 @@ public:
         access_log->set_name("grpc");
         std::ignore = access_log->mutable_typed_config()->PackFrom(grpc_log);
       }
-      if (zstd_) {
-        envoy::extensions::compression::zstd::compressor::v3::Zstd zstd;
-        zstd.set_enable_checksum(true);
+      if (!compressor_.empty()) {
         envoy::extensions::filters::http::compressor::v3::Compressor compressor;
         auto* library = compressor.mutable_compressor_library();
-        library->set_name("zstd");
-        std::ignore = library->mutable_typed_config()->PackFrom(zstd);
+        library->set_name(compressor_);
+        if (compressor_ == "zstd") {
+          envoy::extensions::compression::zstd::compressor::v3::Zstd zstd;
+          zstd.set_enable_checksum(true);
+          std::ignore = library->mutable_typed_config()->PackFrom(zstd);
+        } else {
+          envoy::extensions::compression::brotli::compressor::v3::Brotli brotli;
+          std::ignore = library->mutable_typed_config()->PackFrom(brotli);
+        }
         auto* filters = hcm_config.mutable_http_filters();
         auto* filter = filters->Add();
         filter->set_name("compressor");
@@ -206,7 +213,55 @@ public:
   std::string upstream_log_path_;
   bool tracing_{};
   bool keepalive_{};
-  bool zstd_{};
+  // The library of a compressor filter before the router: "zstd" or "brotli".
+  std::string compressor_;
+
+  // The body of a response that the compressor filter compresses with `encoding`, and what it
+  // compresses.
+  std::pair<std::string, std::string> compressedResponse(const std::string& encoding) {
+    compressor_ = encoding == "br" ? "brotli" : encoding;
+    initialize();
+    IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
+    EXPECT_TRUE(client->write(fmt::format(
+        "GET /text HTTP/1.1\r\nhost: example.com\r\naccept-encoding: {}\r\n\r\n", encoding)));
+    FakeRawConnectionPtr upstream;
+    EXPECT_TRUE(fake_upstreams_[0]->waitForRawConnection(upstream));
+    std::string request;
+    EXPECT_TRUE(
+        upstream->waitForData(FakeRawConnection::waitForInexactMatch("\r\n\r\n"), &request));
+    std::string body;
+    for (int i = 0; i < 2000; i++) {
+      body += fmt::format("line {} of a body of text\n", i % 37);
+    }
+    EXPECT_TRUE(upstream->write(
+        fmt::format("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{}",
+                    body.size(), body)));
+    client->waitForData("\r\n0\r\n\r\n", false);
+    const std::string response = client->data();
+    client->close();
+    EXPECT_THAT(response, testing::StartsWith("HTTP/1.1 200 OK\r\n"));
+    EXPECT_THAT(response,
+                testing::HasSubstr(fmt::format("\r\ncontent-encoding: {}\r\n", encoding)));
+    EXPECT_THAT(response, testing::HasSubstr("\r\ntransfer-encoding: chunked\r\n"));
+    // The chunks of the body make the compressed stream.
+    std::string compressed;
+    size_t at = response.find("\r\n\r\n") + 4;
+    while (true) {
+      const size_t line_end = response.find("\r\n", at);
+      if (line_end == std::string::npos) {
+        ADD_FAILURE() << "an unfinished chunk";
+        break;
+      }
+      const size_t size = std::stoul(response.substr(at, line_end - at), nullptr, 16);
+      if (size == 0) {
+        break;
+      }
+      compressed += response.substr(line_end + 2, size);
+      at = line_end + 2 + size + 2;
+    }
+    EXPECT_LT(compressed.size(), body.size() / 4);
+    return {compressed, body};
+  }
   bool lua_{};
   bool grpc_access_log_{};
 };
@@ -411,49 +466,24 @@ TEST_P(HcmV2IntegrationTest, ALuaScriptRewritesTheBody) {
 // HCM v2 is linked with the zstd that Envoy is built with, through bindings to another release
 // of it: what its compressor filter writes is a frame that this zstd reads back.
 TEST_P(HcmV2IntegrationTest, AResponseIsCompressedWithZstandard) {
-  zstd_ = true;
-  initialize();
-  IntegrationTcpClientPtr client = makeTcpConnection(lookupPort("listener_0"));
-  ASSERT_TRUE(
-      client->write("GET /text HTTP/1.1\r\nhost: example.com\r\naccept-encoding: zstd\r\n\r\n"));
-
-  FakeRawConnectionPtr upstream;
-  ASSERT_TRUE(fake_upstreams_[0]->waitForRawConnection(upstream));
-  std::string request;
-  ASSERT_TRUE(upstream->waitForData(FakeRawConnection::waitForInexactMatch("\r\n\r\n"), &request));
-  std::string body;
-  for (int i = 0; i < 2000; i++) {
-    body += fmt::format("line {} of a body of text\n", i % 37);
-  }
-  ASSERT_TRUE(upstream->write(
-      fmt::format("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{}",
-                  body.size(), body)));
-  client->waitForData("\r\n0\r\n\r\n", false);
-  const std::string response = client->data();
-  EXPECT_THAT(response, testing::StartsWith("HTTP/1.1 200 OK\r\n"));
-  EXPECT_THAT(response, testing::HasSubstr("\r\ncontent-encoding: zstd\r\n"));
-  EXPECT_THAT(response, testing::HasSubstr("\r\ntransfer-encoding: chunked\r\n"));
-
-  // The chunks of the body make the frame.
-  std::string frame;
-  size_t at = response.find("\r\n\r\n") + 4;
-  while (true) {
-    const size_t line_end = response.find("\r\n", at);
-    ASSERT_NE(line_end, std::string::npos);
-    const size_t size = std::stoul(response.substr(at, line_end - at), nullptr, 16);
-    if (size == 0) {
-      break;
-    }
-    frame += response.substr(line_end + 2, size);
-    at = line_end + 2 + size + 2;
-  }
-  EXPECT_LT(frame.size(), body.size() / 4);
+  const auto [frame, body] = compressedResponse("zstd");
   std::string plain(body.size() + 1, '\0');
   const size_t decoded = ZSTD_decompress(plain.data(), plain.size(), frame.data(), frame.size());
   ASSERT_FALSE(ZSTD_isError(decoded)) << ZSTD_getErrorName(decoded);
   plain.resize(decoded);
   EXPECT_EQ(plain, body);
-  client->close();
+}
+
+// So is it with the Brotli that Envoy is built with.
+TEST_P(HcmV2IntegrationTest, AResponseIsCompressedWithBrotli) {
+  const auto [stream, body] = compressedResponse("br");
+  std::string plain(body.size() + 1, '\0');
+  size_t decoded = plain.size();
+  ASSERT_EQ(BrotliDecoderDecompress(stream.size(), reinterpret_cast<const uint8_t*>(stream.data()),
+                                    &decoded, reinterpret_cast<uint8_t*>(plain.data())),
+            BROTLI_DECODER_RESULT_SUCCESS);
+  plain.resize(decoded);
+  EXPECT_EQ(plain, body);
 }
 
 TEST_P(HcmV2IntegrationTest, FilterSendsALocalReply) {
