@@ -261,6 +261,46 @@ pub unsafe fn get_local_info_node_cluster_name() -> Option<String> {
   Some(unsafe { ffi_helpers::str_lossy_from_raw(buf.ptr as *const u8, buf.length) }.into_owned())
 }
 
+/// Get the IP address of the server's node as text, without a port: what Envoy appends to
+/// `x-forwarded-for` for a peer on the loopback and in the requests of its async clients. Empty if
+/// the node's address is not an IP address. Returns `None` if the server context is not
+/// initialized.
+///
+/// # Safety
+///
+/// This function must be called on the main thread.
+pub unsafe fn get_local_info_node_address() -> Option<String> {
+  let mut buf = abi::envoy_dynamic_module_type_envoy_buffer {
+    ptr: std::ptr::null(),
+    length: 0,
+  };
+  if !unsafe { abi::envoy_dynamic_module_callback_get_local_info_node_address(&mut buf) } {
+    return None;
+  }
+  Some(unsafe { ffi_helpers::str_lossy_from_raw(buf.ptr as *const u8, buf.length) }.into_owned())
+}
+
+/// Get the server's node as a serialized `envoy.config.core.v3.Node`, with all that Envoy fills in,
+/// such as its user agent, extensions and locality. Returns `None` if the server context is not
+/// initialized.
+///
+/// # Safety
+///
+/// This function must be called on the main thread.
+pub unsafe fn get_local_info_node_proto() -> Option<Vec<u8>> {
+  let mut node = abi::envoy_dynamic_module_type_envoy_buffer {
+    ptr: std::ptr::null(),
+    length: 0,
+  };
+  if !unsafe { abi::envoy_dynamic_module_callback_get_local_info_node_proto(&mut node) } {
+    return None;
+  }
+  if node.ptr.is_null() || node.length == 0 {
+    return Some(Vec::new());
+  }
+  Some(unsafe { std::slice::from_raw_parts(node.ptr as *const u8, node.length) }.to_vec())
+}
+
 /// Read a runtime value as a boolean.
 ///
 /// The runtime is the layered key/value configuration described by the `layered_runtime` bootstrap

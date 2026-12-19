@@ -521,6 +521,24 @@ crate.annotation(
     crate = "ring",
     repositories = ["envoy_rust_crate_index"],
 )
+
+# zstd-sys would build a second copy of zstd, whose symbols are Envoy's own zstd's: a module that
+# is linked into Envoy statically takes Envoy's instead.
+crate.annotation(
+    crate = "zstd-sys",
+    gen_build_script = "off",
+    repositories = ["envoy_rust_crate_index"],
+    deps = ["@@zstd+//:zstd"],
+)
+# mlua-sys would find or build a LuaJIT of its own, whose symbols are Envoy's LuaJIT's: a module
+# that is linked into Envoy statically uses Envoy's, which is built in Lua 5.2 compatibility mode as
+# the crate's luajit52 feature expects.
+crate.annotation(
+    crate = "mlua-sys",
+    gen_build_script = "off",
+    repositories = ["envoy_rust_crate_index"],
+    deps = ["@@luajit+//:luajit"],
+)
 crate.from_cargo(
     name = "envoy_rust_crate_index",
     cargo_lockfile = "//:Cargo.lock",
@@ -528,6 +546,16 @@ crate.from_cargo(
     manifests = ["//:Cargo.toml"],
 )
 use_repo(crate, "envoy_rust_crate_index")
+
+# HCM v2, an HTTP connection manager dynamic module, statically linked into its integration test.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "hcm_v2",
+    sha256 = "f52985a8a8d948e9573bc100ab934cfd7278159b7e49cdfcd3f8ff3c02c1e806",
+    strip_prefix = "hcmv2-c064ba0a500b14da19f2596952ca0a4e118f0078",
+    urls = ["https://github.com/mathetake/hcmv2/archive/c064ba0a500b14da19f2596952ca0a4e118f0078.tar.gz"],
+)
 
 wasm_cargo = use_extension("//bazel:extensions.bzl", "wasm_cargo")
 use_repo(

@@ -1,5 +1,5 @@
 use crate::abi::envoy_dynamic_module_type_metrics_result;
-use crate::buffer::{read_buffer_chunks, EnvoyBuffer};
+use crate::buffer::{fill_buffer_chunks, read_buffer_chunks, EnvoyBuffer};
 use crate::{
   abi,
   bytes_to_module_buffer,
@@ -39,6 +39,28 @@ pub trait EnvoyNetworkFilterConfig {
 
   /// Define a new histogram scoped to this filter config with the given name.
   fn define_histogram(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyHistogramId, envoy_dynamic_module_type_metrics_result>;
+
+  /// Define a new counter with the given full name in the server's stats scope, outside the
+  /// module's metrics namespace, such as `http.<stat_prefix>.downstream_rq_total`. It is updated
+  /// like the counters of [`Self::define_counter`].
+  fn define_root_counter(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyCounterId, envoy_dynamic_module_type_metrics_result>;
+
+  /// Define a new gauge with the given full name in the server's stats scope, outside the
+  /// module's metrics namespace.
+  fn define_root_gauge(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyGaugeId, envoy_dynamic_module_type_metrics_result>;
+
+  /// Define a new histogram with the given full name in the server's stats scope, outside the
+  /// module's metrics namespace.
+  fn define_root_histogram(
     &mut self,
     name: &str,
   ) -> Result<EnvoyHistogramId, envoy_dynamic_module_type_metrics_result>;
@@ -97,6 +119,313 @@ pub trait EnvoyNetworkFilterConfig {
   /// of the filter bypasses the overload manager. Filters of a filter chain that FCDS delivers do
   /// not see the bypass and get the load shed point.
   fn get_load_shed_point(&self, name: &str) -> Option<Box<dyn EnvoyLoadShedPoint>>;
+
+  /// Subscribe to a route configuration over RDS, with `config_source` a serialized
+  /// `envoy.config.core.v3.ConfigSource`. Its updates come to
+  /// [`NetworkFilterConfig::on_route_configuration`] on the main thread, and the listener does not
+  /// take connections until the first update or the subscription's failure. The subscription's
+  /// stats go under `<stat_prefix>rds.<route_config_name>.`.
+  ///
+  /// Only callable while the config is created. Returns false if `config_source` is malformed or
+  /// the config is already created.
+  fn subscribe_route_configuration(
+    &mut self,
+    config_source: &[u8],
+    route_config_name: &str,
+    stat_prefix: &str,
+  ) -> bool;
+
+  /// Have the filters of this configuration report their spans to the tracer of a tracing
+  /// provider, with `provider` a serialized `envoy.config.trace.v3.Tracing.Http`, as the provider
+  /// of an HTTP connection manager's tracing configuration. Envoy creates the tracer once the
+  /// config is created, or takes the one it already has for the same provider; if the tracer
+  /// cannot be created, the configuration of the filter is rejected.
+  ///
+  /// Only callable while the config is created. Returns false if `provider` is malformed or the
+  /// config is already created.
+  fn set_tracer(&mut self, provider: &[u8]) -> bool;
+
+  /// Subscribe to a generic secret, with `sds_secret_config` a serialized
+  /// `envoy.extensions.transport_sockets.tls.v3.SdsSecretConfig`: one of the static secrets of the
+  /// bootstrap, or with an `sds_config` one that comes over SDS. The updates of the secret come to
+  /// [`NetworkFilterConfig::on_generic_secret`] on the main thread, and the listener does not take
+  /// connections until the first update of a secret that comes over SDS.
+  ///
+  /// Returns the ID of the subscription and the secret as it is now, in the form that
+  /// [`NetworkFilterConfig::on_generic_secret`] gets it, which is empty when the secret is not
+  /// known yet. Returns `None` if Envoy cannot subscribe: `sds_secret_config` is malformed, the
+  /// bootstrap does not have the static secret, or Envoy cannot subscribe with the `sds_config`.
+  fn subscribe_generic_secret(&mut self, sds_secret_config: &[u8]) -> Option<(u64, Vec<u8>)>;
+
+  /// Create a handle with which the module subscribes to generic secrets after the config is
+  /// created, such as for the route configurations that come to
+  /// [`NetworkFilterConfig::on_route_configuration`], and ends its subscriptions.
+  ///
+  /// The handle can only be used on the main thread, and only while the config lives: the in-module
+  /// config keeps it.
+  fn generic_secrets(&self) -> impl EnvoyNetworkFilterConfigSecrets + 'static;
+
+  /// Create a handle with which the module starts gRPC streams and creates timers of the config
+  /// on the calling thread, a worker or the main thread. They are not of a connection: they outlive
+  /// the connections of the thread, as Envoy's gRPC access loggers keep a stream and a flush timer
+  /// for each worker. Their events come to [`NetworkFilterConfig::on_config_grpc_stream_message`],
+  /// [`NetworkFilterConfig::on_config_grpc_stream_close`] and
+  /// [`NetworkFilterConfig::on_config_timer`] on the thread that made them, never during a call
+  /// into the handle.
+  ///
+  /// The handle can be used on any thread, but only while the config lives: the in-module config
+  /// keeps it. A stream or timer is found only on the thread that made it.
+  fn threads(&self) -> impl EnvoyNetworkFilterConfigThreads + 'static;
+}
+
+/// Starts gRPC streams and creates timers of the Envoy network filter config on the calling thread.
+/// [`EnvoyNetworkFilterConfig::threads`] creates it.
+#[cfg_attr(any(test, feature = "mock"), automock)]
+pub trait EnvoyNetworkFilterConfigThreads: Send + Sync {
+  /// Start a gRPC stream with Envoy's gRPC client for `grpc_service`, a serialized
+  /// `envoy.config.core.v3.GrpcService`, to the method `method_name` of the service
+  /// `service_full_name`. `retry_policy` is a serialized `envoy.config.core.v3.RetryPolicy` with
+  /// which the start of the stream is retried, as the gRPC access loggers'
+  /// `grpc_stream_retry_policy` is, or empty for none. A unary call is a stream whose one message
+  /// ends it.
+  ///
+  /// Returns the ID of the stream, or `None` if a configuration is malformed, its client cannot be
+  /// created, the stream failed at once, or the config has no threads.
+  fn start_grpc_stream(
+    &self,
+    grpc_service: &[u8],
+    service_full_name: &str,
+    method_name: &str,
+    retry_policy: &[u8],
+  ) -> Option<u64>;
+
+  /// Send `message`, serialized, on the stream `stream_id`, ending the module's side of it with
+  /// `end_stream`. Returns false if the stream is not an open stream of this thread.
+  fn send_grpc_stream_message(&self, stream_id: u64, message: &[u8], end_stream: bool) -> bool;
+
+  /// Whether the stream `stream_id` has more to send than its buffer's high watermark. False if it
+  /// is not an open stream of this thread.
+  fn grpc_stream_is_above_write_buffer_high_watermark(&self, stream_id: u64) -> bool;
+
+  /// Create a timer, disabled. Returns its ID, or `None` if the config has no threads.
+  fn new_timer(&self) -> Option<u64>;
+
+  /// Enable the timer `timer_id` to fire after `delay`, or enable it again with a new delay.
+  fn enable_timer(&self, timer_id: u64, delay: std::time::Duration);
+
+  /// Disable the timer `timer_id`.
+  fn disable_timer(&self, timer_id: u64);
+
+  /// Delete the timer `timer_id`.
+  fn delete_timer(&self, timer_id: u64);
+
+  /// Increment the counter `id` that the config defined, on any thread, as
+  /// [`EnvoyNetworkFilterConfig::increment_counter`] does while the config is created.
+  fn increment_counter(&self, id: EnvoyCounterId, value: u64);
+}
+
+/// This implements the [`EnvoyNetworkFilterConfigThreads`] trait.
+struct EnvoyNetworkFilterConfigThreadsImpl {
+  raw: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+}
+
+// Envoy keeps the streams and timers of each thread apart.
+unsafe impl Send for EnvoyNetworkFilterConfigThreadsImpl {}
+unsafe impl Sync for EnvoyNetworkFilterConfigThreadsImpl {}
+
+impl EnvoyNetworkFilterConfigThreads for EnvoyNetworkFilterConfigThreadsImpl {
+  fn start_grpc_stream(
+    &self,
+    grpc_service: &[u8],
+    service_full_name: &str,
+    method_name: &str,
+    retry_policy: &[u8],
+  ) -> Option<u64> {
+    let mut stream_id = 0;
+    let started = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_start_grpc_stream(
+        self.raw,
+        bytes_to_module_buffer(grpc_service),
+        bytes_to_module_buffer(service_full_name.as_bytes()),
+        bytes_to_module_buffer(method_name.as_bytes()),
+        bytes_to_module_buffer(retry_policy),
+        &mut stream_id,
+      )
+    };
+    started.then_some(stream_id)
+  }
+
+  fn send_grpc_stream_message(&self, stream_id: u64, message: &[u8], end_stream: bool) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_send_grpc_stream_message(
+        self.raw,
+        stream_id,
+        bytes_to_module_buffer(message),
+        end_stream,
+      )
+    }
+  }
+
+  fn grpc_stream_is_above_write_buffer_high_watermark(&self, stream_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_grpc_stream_above_high_watermark(
+        self.raw, stream_id,
+      )
+    }
+  }
+
+  fn new_timer(&self) -> Option<u64> {
+    let id =
+      unsafe { abi::envoy_dynamic_module_callback_network_filter_config_timer_new(self.raw) };
+    (id != 0).then_some(id)
+  }
+
+  fn enable_timer(&self, timer_id: u64, delay: std::time::Duration) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_timer_enable(
+        self.raw,
+        timer_id,
+        delay.as_millis().min(u128::from(u64::MAX)) as u64,
+      )
+    }
+  }
+
+  fn disable_timer(&self, timer_id: u64) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_timer_disable(self.raw, timer_id)
+    }
+  }
+
+  fn delete_timer(&self, timer_id: u64) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_timer_delete(self.raw, timer_id)
+    }
+  }
+
+  fn increment_counter(&self, id: EnvoyCounterId, value: u64) {
+    let EnvoyCounterId(id) = id;
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_increment_counter(
+        self.raw, id, value,
+      );
+    }
+  }
+}
+
+// Box<dyn EnvoyNetworkFilterConfigThreads> is returned by mockall, so we need to implement
+// EnvoyNetworkFilterConfigThreads for it as well.
+impl EnvoyNetworkFilterConfigThreads for Box<dyn EnvoyNetworkFilterConfigThreads> {
+  fn start_grpc_stream(
+    &self,
+    grpc_service: &[u8],
+    service_full_name: &str,
+    method_name: &str,
+    retry_policy: &[u8],
+  ) -> Option<u64> {
+    (**self).start_grpc_stream(grpc_service, service_full_name, method_name, retry_policy)
+  }
+
+  fn send_grpc_stream_message(&self, stream_id: u64, message: &[u8], end_stream: bool) -> bool {
+    (**self).send_grpc_stream_message(stream_id, message, end_stream)
+  }
+
+  fn grpc_stream_is_above_write_buffer_high_watermark(&self, stream_id: u64) -> bool {
+    (**self).grpc_stream_is_above_write_buffer_high_watermark(stream_id)
+  }
+
+  fn new_timer(&self) -> Option<u64> {
+    (**self).new_timer()
+  }
+
+  fn enable_timer(&self, timer_id: u64, delay: std::time::Duration) {
+    (**self).enable_timer(timer_id, delay)
+  }
+
+  fn disable_timer(&self, timer_id: u64) {
+    (**self).disable_timer(timer_id)
+  }
+
+  fn delete_timer(&self, timer_id: u64) {
+    (**self).delete_timer(timer_id)
+  }
+
+  fn increment_counter(&self, id: EnvoyCounterId, value: u64) {
+    (**self).increment_counter(id, value)
+  }
+}
+
+/// Subscribes to generic secrets on the main thread once the Envoy network filter config is
+/// created. [`EnvoyNetworkFilterConfig::generic_secrets`] creates it.
+#[cfg_attr(any(test, feature = "mock"), automock)]
+pub trait EnvoyNetworkFilterConfigSecrets: Send + Sync {
+  /// Subscribe to a generic secret, as [`EnvoyNetworkFilterConfig::subscribe_generic_secret`]
+  /// does, except that the listener does not wait for it: Envoy starts to fetch a secret that comes
+  /// over SDS at once. Returns `None` off the main thread.
+  fn subscribe(&self, sds_secret_config: &[u8]) -> Option<(u64, Vec<u8>)>;
+
+  /// End the subscription `subscription_id`, whichever way it was made. Its updates stop coming
+  /// to [`NetworkFilterConfig::on_generic_secret`]. An ID that is not of a subscription is
+  /// ignored, as is a call off the main thread.
+  fn unsubscribe(&self, subscription_id: u64);
+}
+
+/// This implements the [`EnvoyNetworkFilterConfigSecrets`] trait.
+struct EnvoyNetworkFilterConfigSecretsImpl {
+  raw: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+}
+
+// Envoy checks that each call is made on the main thread.
+unsafe impl Send for EnvoyNetworkFilterConfigSecretsImpl {}
+unsafe impl Sync for EnvoyNetworkFilterConfigSecretsImpl {}
+
+impl EnvoyNetworkFilterConfigSecrets for EnvoyNetworkFilterConfigSecretsImpl {
+  fn subscribe(&self, sds_secret_config: &[u8]) -> Option<(u64, Vec<u8>)> {
+    subscribe_generic_secret(self.raw, sds_secret_config)
+  }
+
+  fn unsubscribe(&self, subscription_id: u64) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+        self.raw,
+        subscription_id,
+      );
+    }
+  }
+}
+
+// Box<dyn EnvoyNetworkFilterConfigSecrets> is returned by mockall, so we need to implement
+// EnvoyNetworkFilterConfigSecrets for it as well.
+impl EnvoyNetworkFilterConfigSecrets for Box<dyn EnvoyNetworkFilterConfigSecrets> {
+  fn subscribe(&self, sds_secret_config: &[u8]) -> Option<(u64, Vec<u8>)> {
+    (**self).subscribe(sds_secret_config)
+  }
+
+  fn unsubscribe(&self, subscription_id: u64) {
+    (**self).unsubscribe(subscription_id)
+  }
+}
+
+/// Subscribes the config `raw` to a generic secret.
+fn subscribe_generic_secret(
+  raw: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+  sds_secret_config: &[u8],
+) -> Option<(u64, Vec<u8>)> {
+  let mut secret = abi::envoy_dynamic_module_type_envoy_buffer {
+    ptr: std::ptr::null(),
+    length: 0,
+  };
+  let id = unsafe {
+    abi::envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+      raw,
+      bytes_to_module_buffer(sds_secret_config),
+      &mut secret,
+    )
+  };
+  if id == 0 {
+    return None;
+  }
+  let secret = unsafe { EnvoyBuffer::new_from_raw(secret.ptr as *const _, secret.length) };
+  Some((id, secret.as_slice().to_vec()))
 }
 
 /// The trait that represents the configuration for an Envoy network filter configuration.
@@ -119,6 +448,51 @@ pub trait NetworkFilterConfig<ENF: EnvoyNetworkFilter>: Sync {
   ///
   /// See [`EnvoyNetworkFilterConfig::new_config_scheduler`] for more details on how to use this.
   fn on_config_scheduled(&self, _event_id: u64) {}
+
+  /// This is called on the main thread with each update of a route configuration subscribed to
+  /// with [`EnvoyNetworkFilterConfig::subscribe_route_configuration`].
+  ///
+  /// * `route_configuration` is the serialized `envoy.config.route.v3.RouteConfiguration`.
+  ///
+  /// Returns whether the update is accepted. Envoy rejects a refused update to the management
+  /// server.
+  fn on_route_configuration(
+    &self,
+    _route_config_name: &str,
+    _route_configuration: &[u8],
+    _version: &str,
+  ) -> bool {
+    false
+  }
+
+  /// This is called on the main thread with each update of a generic secret subscribed to with
+  /// [`EnvoyNetworkFilterConfig::subscribe_generic_secret`].
+  ///
+  /// * `subscription_id` is the ID of the subscription.
+  /// * `secret` is the serialized `envoy.extensions.transport_sockets.tls.v3.GenericSecret`, with
+  ///   each of its data sources read into `inline_bytes`.
+  fn on_generic_secret(&self, _subscription_id: u64, _secret: &[u8]) {}
+
+  /// This is called with each message of a gRPC stream that the module started with
+  /// [`EnvoyNetworkFilterConfigThreads::start_grpc_stream`], on the thread that started it.
+  ///
+  /// * `stream_id` is the ID of the stream.
+  /// * `message` is the serialized message.
+  fn on_config_grpc_stream_message(&self, _stream_id: u64, _message: &[u8]) {}
+
+  /// This is called once a gRPC stream that the module started with
+  /// [`EnvoyNetworkFilterConfigThreads::start_grpc_stream`] closes from the remote end, fails or
+  /// is reset by Envoy, on the thread that started it. It is not called for a stream that the
+  /// module resets.
+  ///
+  /// * `stream_id` is the ID of the stream, which is no longer valid.
+  /// * `grpc_status` is the gRPC status of the stream.
+  /// * `message` is the gRPC status message.
+  fn on_config_grpc_stream_close(&self, _stream_id: u64, _grpc_status: u64, _message: &[u8]) {}
+
+  /// This is called when a timer that the module created with
+  /// [`EnvoyNetworkFilterConfigThreads::new_timer`] fires, on the thread that created it.
+  fn on_config_timer(&self, _timer_id: u64) {}
 }
 
 /// The trait that corresponds to an Envoy network filter for each TCP connection
@@ -266,6 +640,449 @@ pub trait NetworkFilter<ENF: EnvoyNetworkFilter> {
   /// [`EnvoyNetworkFilterTimer::id`] to tell which timer fired when the filter owns several. The
   /// default implementation does nothing.
   fn on_timer_fired(&self, _envoy_filter: &mut ENF, _timer: &dyn EnvoyNetworkFilterTimer) {}
+
+  /// This is called once when the connection is told that it is being drained, as when its
+  /// listener or filter chain drains. The connection stays open: the filter decides when to close
+  /// it, for example with [`EnvoyNetworkFilter::should_drain_close`] and
+  /// [`EnvoyNetworkFilter::get_proactive_drain_delay`]. This can be called before
+  /// [`NetworkFilter::on_new_connection`], so the filter should only record the drain or schedule
+  /// work for later.
+  fn on_drain(&self, _envoy_filter: &mut ENF) {}
+
+  /// This is called when an upstream connection that [`EnvoyNetworkFilter::upstream_connect`]
+  /// returned as [`UpstreamConnectResult::Pending`] is ready.
+  fn on_upstream_ready(&self, _envoy_filter: &mut ENF, _connection_id: u64) {}
+
+  /// This is called when the connection pool fails to provide an upstream connection that
+  /// [`EnvoyNetworkFilter::upstream_connect`] returned as [`UpstreamConnectResult::Pending`]. The
+  /// connection ID is no longer valid. `transport_failure_reason` describes a connection failure,
+  /// for example "delayed connect error: Connection refused", and may be empty.
+  fn on_upstream_failure(
+    &self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+    _transport_failure_reason: EnvoyBuffer,
+  ) {
+  }
+
+  /// This is called when data is read from an upstream connection. Envoy drains the data when
+  /// this returns.
+  fn on_upstream_data(
+    &self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _data: &[EnvoyBuffer],
+    _end_stream: bool,
+  ) {
+  }
+
+  /// This is called when an upstream connection closes, unless the module closed or released it.
+  /// The connection ID is no longer valid.
+  fn on_upstream_close(
+    &self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+    _event: abi::envoy_dynamic_module_type_network_connection_event,
+  ) {
+  }
+
+  /// This is called when the write buffer of a ready upstream connection goes over its high
+  /// watermark, which can happen while the filter writes to it. A typical implementation stops
+  /// reading from the downstream connection until
+  /// [`NetworkFilter::on_upstream_below_write_buffer_low_watermark`] is called for the connection.
+  fn on_upstream_above_write_buffer_high_watermark(
+    &self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+  ) {
+  }
+
+  /// This is called when the write buffer of a ready upstream connection that went over its high
+  /// watermark drains below its low watermark.
+  fn on_upstream_below_write_buffer_low_watermark(
+    &self,
+    _envoy_filter: &mut ENF,
+    _connection_id: u64,
+  ) {
+  }
+}
+
+/// How an upstream connection is obtained: how the load balancer picks the host, as the router's
+/// load balancer context does for a request and its retries, and which of the cluster's connection
+/// pools is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamConnectOptions {
+  /// The hash key for the load balancers that hash, such as ring hash and Maglev.
+  pub hash_key: Option<u64>,
+  /// The IDs of the hosts to pick another host instead of, as [`UpstreamHost::id`] gives them.
+  pub skipped_host_ids: Vec<u64>,
+  /// Whether to pick another host instead of a canary host.
+  pub skip_canary_hosts: bool,
+  /// How many more times the load balancer may pick a host after picking one to skip. It keeps the
+  /// last one it picks.
+  pub host_selection_retry_count: u32,
+  /// The metadata the subset load balancer matches hosts with, as a serialized
+  /// `google.protobuf.Struct` such as a route's `metadata_match` has under `envoy.lb`. The
+  /// `envoy.lb` metadata of the downstream connection's dynamic metadata merges over it.
+  pub metadata_match: Option<Vec<u8>>,
+  /// Whether to use the cluster's high priority connection pool and circuit breakers.
+  pub high_priority: bool,
+  /// More metadata like `metadata_match` that merges over the downstream connection's, as the
+  /// `envoy.lb` metadata of a request's dynamic metadata does in the router.
+  pub request_metadata_match: Option<Vec<u8>>,
+  /// The address of the host to pick, such as `10.0.0.1:80`, before the load balancer would pick
+  /// one, as a request's upstream override host is picked.
+  pub override_host: Option<String>,
+  /// Whether no host is picked if `override_host` is not one of the cluster's healthy hosts,
+  /// rather than one the load balancer picks.
+  pub override_host_strict: bool,
+  /// Whether the connection is half closed rather than closed when the upstream ends its side.
+  /// The end of stream then comes with the data, and the connection closes once the module ends
+  /// its side too.
+  pub half_close: bool,
+  /// The server name (SNI) the upstream TLS handshake sends, as the router's `auto_sni` sets it.
+  pub server_name: Option<String>,
+  /// The subject alternative names, comma separated, the upstream certificate is verified against,
+  /// as the router's `auto_san_validation` or a request's
+  /// `envoy.network.upstream_subject_alt_names` filter state sets them.
+  pub verify_san: Option<String>,
+  /// The ALPN protocols, comma separated, such as `h2`, that the upstream TLS handshake offers
+  /// unless the cluster's TLS context sets its own. They also tell connection pools apart.
+  pub alpn: Option<&'static str>,
+  /// The retry priority that determines the priority load the load balancer picks a host with,
+  /// as [`EnvoyNetworkFilter::new_retry_priority`] returned it. The router has the retry priority
+  /// of a request determine the load for its retries only.
+  pub retry_priority_id: Option<u64>,
+}
+
+impl Default for UpstreamConnectOptions {
+  fn default() -> Self {
+    Self {
+      hash_key: None,
+      skipped_host_ids: Vec::new(),
+      skip_canary_hosts: false,
+      host_selection_retry_count: 1,
+      metadata_match: None,
+      high_priority: false,
+      request_metadata_match: None,
+      override_host: None,
+      override_host_strict: false,
+      half_close: false,
+      server_name: None,
+      verify_san: None,
+      alpn: None,
+      retry_priority_id: None,
+    }
+  }
+}
+
+fn optional_module_buffer(b: Option<&[u8]>) -> abi::envoy_dynamic_module_type_module_buffer {
+  b.map_or(
+    abi::envoy_dynamic_module_type_module_buffer {
+      ptr: std::ptr::null(),
+      length: 0,
+    },
+    bytes_to_module_buffer,
+  )
+}
+
+/// What a cluster's `upstream_http_protocol_options` ask the router to do for each request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClusterUpstreamHttpProtocolOptions {
+  pub auto_sni: bool,
+  pub auto_san_validation: bool,
+  /// The header whose value, if the request has it, replaces the authority for the server name.
+  pub override_auto_sni_header: String,
+  /// The `max_stream_duration` of the cluster's common HTTP protocol options in milliseconds, 0 if
+  /// it is not set.
+  pub max_stream_duration_ms: u64,
+}
+
+/// The versions of HTTP a cluster picks for a request, most preferred first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpstreamHttpProtocols {
+  protocols: [abi::envoy_dynamic_module_type_http_protocol; 4],
+  len: usize,
+}
+
+impl std::ops::Deref for UpstreamHttpProtocols {
+  type Target = [abi::envoy_dynamic_module_type_http_protocol];
+
+  fn deref(&self) -> &Self::Target {
+    &self.protocols[.. self.len]
+  }
+}
+
+/// State attached to a ready upstream connection, which stays with it in the pool for the filter
+/// that gets the connection next.
+pub enum UpstreamState {
+  /// State the connection owns, dropped with the connection if no filter takes it back.
+  Owned(Box<dyn std::any::Any>),
+  /// State that outlives every connection, such as a mark of what a connection carried, which
+  /// takes no allocation to attach: `&MARK` for `static MARK: &(dyn Any + Send + Sync) = &Mark;`.
+  Static(&'static &'static (dyn std::any::Any + Send + Sync)),
+}
+
+impl UpstreamState {
+  /// The state as `T`, if it is one.
+  pub fn downcast_ref<T: std::any::Any>(&self) -> Option<&T> {
+    match self {
+      UpstreamState::Owned(state) => state.downcast_ref(),
+      UpstreamState::Static(state) => state.downcast_ref(),
+    }
+  }
+}
+
+/// The low bit of the pointer that tells static state, which is aligned as a reference, from a
+/// box.
+const STATIC_UPSTREAM_STATE: usize = 1;
+
+fn upstream_state_into_raw(
+  state: UpstreamState,
+) -> abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr {
+  match state {
+    UpstreamState::Owned(state) => Box::into_raw(Box::new(state)).cast(),
+    UpstreamState::Static(state) => std::ptr::from_ref(state)
+      .cast_mut()
+      .cast::<std::ffi::c_void>()
+      .wrapping_byte_add(STATIC_UPSTREAM_STATE),
+  }
+}
+
+/// # Safety
+/// `state` must come from `upstream_state_into_raw`, once.
+unsafe fn upstream_state_from_raw(
+  state: abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+) -> UpstreamState {
+  if state as usize & STATIC_UPSTREAM_STATE != 0 {
+    let state = state.wrapping_byte_sub(STATIC_UPSTREAM_STATE);
+    UpstreamState::Static(unsafe { &*(state as *const &'static (dyn std::any::Any + Send + Sync)) })
+  } else {
+    UpstreamState::Owned(*unsafe { Box::from_raw(state as *mut Box<dyn std::any::Any>) })
+  }
+}
+
+/// A span that a network filter started, with [`EnvoyNetworkFilter::start_span`] or
+/// [`EnvoyNetworkFilter::span_spawn_child`]. It is finished, and reported if it is sampled, when it
+/// is dropped, which must happen on the worker thread.
+#[derive(Debug)]
+pub struct NetworkSpan(std::ptr::NonNull<std::ffi::c_void>);
+
+impl NetworkSpan {
+  fn raw(&self) -> abi::envoy_dynamic_module_type_span_envoy_ptr {
+    self.0.as_ptr()
+  }
+
+  fn read(
+    &self,
+    get: impl FnOnce(&mut abi::envoy_dynamic_module_type_envoy_buffer) -> bool,
+  ) -> Option<String> {
+    let mut result = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null(),
+      length: 0,
+    };
+    get(&mut result).then(|| envoy_buffer_to_string(&result))
+  }
+
+  /// Name the operation of the span.
+  pub fn set_operation(&self, operation: &str) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_http_span_set_operation(
+        self.raw(),
+        str_to_module_buffer(operation),
+      )
+    }
+  }
+
+  /// Set a tag of the span to a value, given as a string, of a type. Tracers that only have tags
+  /// of strings keep the value as the string.
+  pub fn set_tag(
+    &self,
+    name: &str,
+    value: &[u8],
+    value_type: abi::envoy_dynamic_module_type_span_tag_type,
+  ) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_http_span_set_typed_tag(
+        self.raw(),
+        str_to_module_buffer(name),
+        bytes_to_module_buffer(value),
+        value_type,
+      )
+    }
+  }
+
+  /// Change whether the span is sampled, as the HTTP connection manager does when the route of a
+  /// request changes its tracing decision and the span follows the local decision.
+  pub fn set_sampled(&self, sampled: bool) {
+    unsafe { abi::envoy_dynamic_module_callback_http_span_set_sampled(self.raw(), sampled) }
+  }
+
+  /// Whether the span follows the tracing decision it was started with, instead of one that came
+  /// with the trace context of the request.
+  pub fn use_local_decision(&self) -> bool {
+    unsafe { abi::envoy_dynamic_module_callback_http_span_use_local_decision(self.raw()) }
+  }
+
+  /// Have the span stop following the tracing decision it was started with, so that a decision set
+  /// with [`NetworkSpan::set_sampled`] is kept. A tracer that does not support this does nothing.
+  pub fn disable_local_decision(&self) {
+    unsafe { abi::envoy_dynamic_module_callback_http_span_disable_local_decision(self.raw()) }
+  }
+
+  /// Whether the span is reported once it is finished, so that it is worth setting its tags.
+  pub fn is_sampled(&self) -> bool {
+    unsafe { abi::envoy_dynamic_module_callback_http_span_is_sampled(self.raw()) }
+  }
+
+  /// The value of the span's baggage for `key`, which the span or one of its parents set.
+  pub fn baggage(&self, key: &str) -> Option<String> {
+    self.read(|result| unsafe {
+      abi::envoy_dynamic_module_callback_http_span_get_baggage(
+        self.raw(),
+        str_to_module_buffer(key),
+        result,
+      )
+    })
+  }
+
+  /// Set a value of the span's baggage, which its child spans see.
+  pub fn set_baggage(&self, key: &str, value: &str) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_http_span_set_baggage(
+        self.raw(),
+        str_to_module_buffer(key),
+        str_to_module_buffer(value),
+      )
+    }
+  }
+
+  /// The span's trace ID, as the tracer writes it.
+  pub fn trace_id(&self) -> Option<String> {
+    self.read(|result| unsafe {
+      abi::envoy_dynamic_module_callback_http_span_get_trace_id(self.raw(), result)
+    })
+  }
+
+  /// The ID that the tracer gave the span, as the tracer writes it.
+  pub fn span_id(&self) -> Option<String> {
+    self.read(|result| unsafe {
+      abi::envoy_dynamic_module_callback_http_span_get_span_id(self.raw(), result)
+    })
+  }
+}
+
+impl Drop for NetworkSpan {
+  fn drop(&mut self) {
+    unsafe { abi::envoy_dynamic_module_callback_http_child_span_finish(self.raw()) }
+  }
+}
+
+/// One unit of a resource of a cluster that its circuit breakers limit, given back on drop. See
+/// [`EnvoyNetworkFilter::cluster_resource_acquire`].
+#[derive(Debug)]
+pub struct ClusterResource(std::ptr::NonNull<std::ffi::c_void>);
+
+// The release only does atomic operations, from any thread.
+unsafe impl Send for ClusterResource {}
+
+impl Drop for ClusterResource {
+  fn drop(&mut self) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_resource_release(self.0.as_ptr())
+    }
+  }
+}
+
+/// Bytes Envoy read that the module took without a copy, with
+/// [`EnvoyNetworkFilter::take_read_slices`]. They
+/// stay where they are until the slice is dropped, which gives them back to Envoy and must happen
+/// on the worker thread.
+#[repr(transparent)]
+pub struct EnvoySlice(abi::envoy_dynamic_module_type_network_slice);
+
+impl EnvoySlice {
+  pub fn as_slice(&self) -> &[u8] {
+    if self.0.data.length == 0 {
+      return &[];
+    }
+    // SAFETY: Envoy keeps the bytes where they are, unchanged, until the slice is released.
+    unsafe { std::slice::from_raw_parts(self.0.data.ptr as *const u8, self.0.data.length) }
+  }
+}
+
+impl AsRef<[u8]> for EnvoySlice {
+  fn as_ref(&self) -> &[u8] {
+    self.as_slice()
+  }
+}
+
+impl std::fmt::Debug for EnvoySlice {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("EnvoySlice")
+      .field("len", &self.0.data.length)
+      .finish()
+  }
+}
+
+impl Drop for EnvoySlice {
+  fn drop(&mut self) {
+    unsafe { abi::envoy_dynamic_module_callback_network_slice_release(self.0.handle) }
+  }
+}
+
+/// Appends to `slices` what `take` stores, as many at a time as there is room for, until it stores
+/// none or fewer than it had room for.
+fn take_slices(
+  slices: &mut Vec<EnvoySlice>,
+  mut take: impl FnMut(*mut abi::envoy_dynamic_module_type_network_slice, usize) -> usize,
+) {
+  loop {
+    slices.reserve(4);
+    let spare = slices.spare_capacity_mut();
+    let room = spare.len();
+    // `EnvoySlice` is a transparent wrapper of the ABI type, so Envoy stores them in place.
+    let taken = take(spare.as_mut_ptr().cast(), room).min(room);
+    // SAFETY: Envoy initialized the first `taken` of the spare slots.
+    unsafe { slices.set_len(slices.len() + taken) };
+    if taken < room {
+      return;
+    }
+  }
+}
+
+/// The host of an upstream connection. See [`EnvoyNetworkFilter::upstream_host`].
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamHost<'a> {
+  /// The address as Envoy formats it, such as `10.0.0.1:80`.
+  pub address: EnvoyBuffer<'a>,
+  /// The hostname, empty if the host has none.
+  pub hostname: EnvoyBuffer<'a>,
+  /// An ID of the host, unique among the hosts that exist, for
+  /// [`UpstreamConnectOptions::skipped_host_ids`].
+  pub id: u64,
+  /// Whether the host takes connections over TLS: whether its transport socket factory has an SSL
+  /// context, which the router goes by for the HTTP connection manager's
+  /// `scheme_header_transformation.match_upstream`.
+  pub tls: bool,
+}
+
+/// The result of [`EnvoyNetworkFilter::upstream_connect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamConnectResult {
+  /// The connection with this ID is ready to use. [`NetworkFilter::on_upstream_ready`] is not
+  /// called for it.
+  Ready(u64),
+  /// The connection with this ID is being established. [`NetworkFilter::on_upstream_ready`] or
+  /// [`NetworkFilter::on_upstream_failure`] follows.
+  Pending(u64),
+  /// There is no cluster with the given name.
+  ClusterNotFound,
+  /// The cluster has no host to connect to.
+  NoHealthyUpstream,
+  /// The connection pool failed right away. [`NetworkFilter::on_upstream_failure`] is not called.
+  Failed(abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason),
 }
 
 /// The trait that represents the Envoy network filter.
@@ -276,6 +1093,14 @@ pub trait EnvoyNetworkFilter {
   /// Get the read buffer chunks. This is valid after the first on_read callback for the lifetime
   /// of the connection.
   fn get_read_buffer_chunks<'a>(&'a mut self) -> (Vec<EnvoyBuffer<'a>>, usize);
+
+  /// Like [`EnvoyNetworkFilter::get_read_buffer_chunks`], but into the front of `chunks` instead
+  /// of a new vector, so that a read takes no allocation: the number of chunks and their total
+  /// length, or `None`, with `chunks` as it was, if there are more chunks than `chunks` holds.
+  fn get_read_buffer_chunks_into<'a>(
+    &'a mut self,
+    chunks: &mut [EnvoyBuffer<'a>],
+  ) -> Option<(usize, usize)>;
 
   /// Get the write buffer chunks. This is valid after the first on_write callback for the lifetime
   /// of the connection.
@@ -308,11 +1133,89 @@ pub trait EnvoyNetworkFilter {
   /// Inject data into the write filter chain (after this filter).
   fn inject_write_data(&mut self, data: &[u8], end_stream: bool);
 
+  /// Write the pieces `data` points to, one after the other, to the downstream connection's write
+  /// filter chain, as [`EnvoyNetworkFilter::inject_write_data`] does, for `connection_id` 0, or to
+  /// a ready upstream connection. If `release` is `None`, Envoy copies every piece and the read is
+  /// left as it is; [`EnvoyNetworkFilter::write_to`] writes one piece so. Otherwise Envoy copies
+  /// only what it has to. A piece that lies in the data being read, the read buffer during
+  /// [`NetworkFilter::on_read`] or the data of [`NetworkFilter::on_upstream_data`] during that
+  /// hook, moves out of the read after what comes before it is drained, and the read keeps what
+  /// comes after the last piece in it; such a piece lies in one of the read's chunks, after the
+  /// pieces in the read before it. Envoy refers to the other pieces, the module's, until the
+  /// connection has written them all, then calls `release(ctx)` once, on the worker thread,
+  /// possibly after the connection or this filter is gone; `release` must not call into Envoy, and
+  /// is called before this returns if Envoy refers to none of them. A piece shorter than 512 bytes
+  /// is copied either way, as Envoy's buffers copy a short slice that moves into them. Empty pieces
+  /// are skipped, and all may be with `end_stream`, which half closes an upstream connection.
+  /// Returns false, changing nothing and leaving `release` uncalled, if the connection cannot be
+  /// written, the pieces are out of place, or there is nothing to write and the stream does not
+  /// end.
+  ///
+  /// # Safety
+  /// With a `release`, the module's pieces must stay valid and unchanged until it is called, and
+  /// nothing may refer to the bytes of the read before the last piece moved once this returns.
+  unsafe fn write_pieces(
+    &mut self,
+    connection_id: u64,
+    data: &[abi::envoy_dynamic_module_type_module_buffer],
+    release: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+    ctx: *mut std::ffi::c_void,
+    end_stream: bool,
+  ) -> bool;
+
+  /// Write a copy of `data`, wherever it lies, as [`EnvoyNetworkFilter::write_pieces`] writes: to
+  /// the downstream connection's write filter chain for `connection_id` 0, or to a ready upstream
+  /// connection. `end_stream` half closes an upstream connection after the data, which may be
+  /// empty. Returns false if the connection cannot be written, or `data` is empty and the stream
+  /// does not end.
+  fn write_to(&mut self, connection_id: u64, data: &[u8], end_stream: bool) -> bool;
+
+  /// Take the bytes read from a connection without copying them, appending to `slices` one slice
+  /// for each chunk, in the same order and at the same address: for `connection_id` 0, the read
+  /// buffer, which this leaves empty, as [`EnvoyNetworkFilter::get_read_buffer_chunks`] gives it;
+  /// for an upstream connection, its data during [`NetworkFilter::on_upstream_data`] for it.
+  /// Appends nothing for an upstream connection outside of its hook.
+  fn take_read_slices(&mut self, connection_id: u64, slices: &mut Vec<EnvoySlice>);
+
   /// Continue reading after returning StopIteration.
   fn continue_reading(&mut self);
 
   /// Close the connection.
   fn close(&mut self, close_type: abi::envoy_dynamic_module_type_network_connection_close_type);
+
+  /// Set how long a close with
+  /// [`abi::envoy_dynamic_module_type_network_connection_close_type::FlushWriteAndDelay`] waits,
+  /// after the pending data is written, for the peer to close the connection first. Zero, the
+  /// default, makes it the same as `FlushWrite`.
+  fn set_delayed_close_timeout(&mut self, timeout: std::time::Duration);
+
+  /// Whether the connection should be drained and closed now, as the HTTP connection manager asks
+  /// for each response: while the server fails health checks, or once the connection is being
+  /// drained, under the gradual drain strategy with a probability that grows from zero to one over
+  /// the first `ramp_factor` of the drain time.
+  fn should_drain_close(&mut self, ramp_factor: f64) -> bool;
+
+  /// Whether the server fails its health checks: after `POST /healthcheck/fail` on the admin
+  /// interface, until `POST /healthcheck/ok`. It is what the health check HTTP filter answers
+  /// health checks by.
+  fn is_health_check_failed(&mut self) -> bool;
+
+  /// How long from now to wait before draining a connection that is being drained, picked at
+  /// random over the window from `window_start_factor` of the drain time to `grace_period` before
+  /// its end. Zero when the connection is not being drained, was told after the window opened, or
+  /// the window is empty.
+  fn get_proactive_drain_delay(
+    &mut self,
+    grace_period: std::time::Duration,
+    window_start_factor: f64,
+  ) -> std::time::Duration;
+
+  /// The state of the overload action `name` of the overload manager, from 0 when it is inactive to
+  /// 1 when it is saturated, as the HTTP connection manager reads
+  /// `envoy.overload_actions.stop_accepting_requests` and
+  /// `envoy.overload_actions.disable_http_keepalive` for each request. It is 0 for an unknown
+  /// action and when the listener bypasses the overload manager.
+  fn get_overload_action_state(&mut self, name: &str) -> f64;
 
   /// Get the unique connection ID.
   fn get_connection_id(&self) -> u64;
@@ -368,6 +1271,17 @@ pub trait EnvoyNetworkFilter {
   /// Returns None if the address is not available or not an IP address.
   fn get_direct_remote_address<'a>(&'a self) -> Option<(EnvoyBuffer<'a>, u32)>;
 
+  /// Get the local address and port the connection was accepted on, before a listener filter
+  /// such as the PROXY protocol filter restored another, or None if it is not available or not an
+  /// IP address; and whether a listener filter restored the local address.
+  fn get_direct_local_address<'a>(&'a self) -> (Option<(EnvoyBuffer<'a>, u32)>, bool);
+
+  /// Store the connection's remote and local addresses in its filter state as its PROXY protocol
+  /// data, which an upstream PROXY protocol transport socket sends, as the HTTP connection manager
+  /// does with `add_proxy_protocol_connection_state`.
+  /// Returns false if the filter state already had the data.
+  fn add_proxy_protocol_connection_state(&mut self) -> bool;
+
   /// Get the SSL URI SANs from the peer certificate.
   /// Returns an empty vector if the connection is not SSL or no URI SANs are present.
   fn get_ssl_uri_sans<'a>(&'a self) -> Vec<EnvoyBuffer<'a>>;
@@ -379,6 +1293,18 @@ pub trait EnvoyNetworkFilter {
   /// Get the SSL subject from the peer certificate.
   /// Returns None if the connection is not SSL or subject is not available.
   fn get_ssl_subject<'a>(&'a self) -> Option<EnvoyBuffer<'a>>;
+
+  /// Get the SSL issuer from the peer certificate.
+  /// Returns None if the connection is not SSL or issuer is not available.
+  fn get_ssl_issuer<'a>(&'a self) -> Option<EnvoyBuffer<'a>>;
+
+  /// Get the PEM encoded certificates of the peer certificate chain, the peer certificate first.
+  /// Returns an empty vector if the connection is not SSL or the peer presented no certificate.
+  fn get_ssl_peer_certificate_chain<'a>(&'a self) -> Vec<EnvoyBuffer<'a>>;
+
+  /// Get the SSL URI SANs from the local certificate.
+  /// Returns an empty vector if the connection is not SSL or no URI SANs are present.
+  fn get_ssl_local_uri_sans<'a>(&'a self) -> Vec<EnvoyBuffer<'a>>;
 
   /// Set the filter state with the given key and byte value.
   /// Returns true if the operation is successful.
@@ -530,6 +1456,279 @@ pub trait EnvoyNetworkFilter {
     u64, // callout handle
   );
 
+  /// Get a connection to a host of the cluster from the cluster's TCP connection pool. It may be
+  /// a new connection or one released to the pool for reuse. The filter owns it until it is
+  /// closed with [`EnvoyNetworkFilter::upstream_close`], released with
+  /// [`EnvoyNetworkFilter::upstream_release`], or the filter is destroyed, which closes it.
+  ///
+  /// The load balancer picks the host with the downstream connection and `options`.
+  fn upstream_connect<'a>(
+    &mut self,
+    cluster_name: &'a str,
+    options: &'a UpstreamConnectOptions,
+  ) -> UpstreamConnectResult;
+
+  /// Have the cluster's load balancer pick a host with the downstream connection and the options
+  /// it reads, as [`EnvoyNetworkFilter::upstream_connect`] does, without connecting. Returns the
+  /// host's ID, as [`EnvoyNetworkFilter::upstream_host`] gives it, and its address, or None if the
+  /// cluster is unknown, has no host to pick, or its load balancer picks asynchronously.
+  fn cluster_choose_host<'a>(
+    &'a mut self,
+    cluster_name: &str,
+    options: &UpstreamConnectOptions,
+  ) -> Option<(u64, EnvoyBuffer<'a>)>;
+
+  /// Take one unit of a resource of the cluster that its circuit breakers limit: `Requests`, as
+  /// Envoy's HTTP connection pools take one of `max_requests` for each stream, or `Retries`, as its
+  /// router takes one of `max_retries` for each retry. The unit is given back when the returned
+  /// [`ClusterResource`] is dropped, on any thread. Returns `None` if the cluster is unknown or the
+  /// circuit breaker is open: for `Requests`, Envoy then counts the cluster's
+  /// `upstream_rq_active_overflow` and `upstream_rq_pending_overflow`, as the pools do; for
+  /// `Retries`, its `upstream_rq_retry_overflow` is for the caller to count.
+  fn cluster_resource_acquire(
+    &mut self,
+    cluster: &str,
+    resource: abi::envoy_dynamic_module_type_network_filter_cluster_resource,
+    high_priority: bool,
+  ) -> Option<ClusterResource>;
+
+  /// Return a ready, idle upstream connection to the pool for reuse. No hook is called for it
+  /// again. `state`, if any, stays with the connection in the pool, so that the filter that gets
+  /// the connection next can take it back with [`EnvoyNetworkFilter::upstream_take_state`], as a
+  /// protocol session that outlives one exchange does. State that is not taken back is dropped when
+  /// the connection is destroyed. Returns false, keeping the connection and dropping the state, if
+  /// the connection is not ready or unknown, or there is state and the connection has state
+  /// already.
+  fn upstream_release(&mut self, connection_id: u64, state: Option<UpstreamState>) -> bool;
+
+  /// Take back the state that this module left on a ready upstream connection when it released
+  /// it, possibly from another filter.
+  fn upstream_take_state(&mut self, connection_id: u64) -> Option<UpstreamState>;
+
+  /// Close a ready upstream connection without flushing, or cancel a pending one. No hook is
+  /// called for it again. Returns false if the connection is unknown.
+  fn upstream_close(&mut self, connection_id: u64) -> bool;
+
+  /// Disable or enable reading from a ready upstream connection. Calls nest: each disable needs a
+  /// matching enable. Returns false if the connection is not ready or unknown, or on an enable
+  /// without a disable.
+  fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool;
+
+  /// Whether the pool started draining a ready upstream connection, for example when its
+  /// max_connection_duration passed or its host went away, so that no new streams should start on
+  /// it. False if the connection is not draining, not ready or unknown.
+  fn upstream_is_draining(&self, connection_id: u64) -> bool;
+
+  /// Create the retry priority of a request that may be retried, from a serialized
+  /// `envoy.config.route.v3.RetryPolicy.RetryPriority` and the most retries of the request. Its
+  /// ID goes with the options of the connections asked for for the retries of the request.
+  /// Returns None if the config does not parse, names no extension that Envoy has, or is not
+  /// valid for it.
+  fn new_retry_priority(&mut self, config: &[u8], max_retries: u32) -> Option<u64>;
+
+  /// Tell a retry priority that its request is sent to the host of a ready or pending upstream
+  /// connection, as the router tells a request's retry state of each host the request or a retry
+  /// of it goes to. Returns false if the retry priority or the connection is unknown.
+  fn retry_priority_on_host_attempted(
+    &mut self,
+    retry_priority_id: u64,
+    connection_id: u64,
+  ) -> bool;
+
+  /// Delete a retry priority, once the request it is for is over. An unknown ID does nothing.
+  fn delete_retry_priority(&mut self, retry_priority_id: u64);
+
+  /// Get the host a ready or pending upstream connection goes to, which the load balancer picks
+  /// when the connection is asked for. Returns None if the connection is unknown.
+  fn upstream_host<'a>(&'a self, connection_id: u64) -> Option<UpstreamHost<'a>>;
+
+  /// Get the application protocol that the TLS handshake of a connection negotiated, such as `h2`
+  /// or `http/1.1`: of the ready upstream connection `connection_id`, or of the downstream
+  /// connection if it is 0. The buffer is valid until the next call. Returns None if none was
+  /// negotiated, the connection is not TLS, or it is not ready or unknown.
+  fn negotiated_protocol<'a>(&'a self, connection_id: u64) -> Option<EnvoyBuffer<'a>>;
+
+  /// Get the local address of a ready upstream connection as Envoy formats it, such as
+  /// `10.0.0.1:5000`. Returns None if the connection is not ready or unknown.
+  fn upstream_local_address<'a>(&'a self, connection_id: u64) -> Option<EnvoyBuffer<'a>>;
+
+  /// Report a result to the outlier detection of the host that an upstream connection goes to, as
+  /// the router reports the results of its upstream requests. The connection can be ready or
+  /// pending, or the one that the running upstream failure or close hook is called for.
+  /// `http_status` is the status of the result, such as that of the response or 504 for a timeout,
+  /// or 0 for none. Returns false if the connection is unknown.
+  fn upstream_put_outlier_result(
+    &mut self,
+    connection_id: u64,
+    result: abi::envoy_dynamic_module_type_network_filter_upstream_outlier_result,
+    http_status: u32,
+  ) -> bool;
+
+  /// Fail the active health check of the host that an upstream connection goes to at once, as the
+  /// router does for a response with `x-envoy-immediate-health-check-fail`. The connection can be
+  /// one that [`Self::upstream_put_outlier_result`] accepts. Returns false if the connection is
+  /// unknown.
+  fn upstream_set_host_unhealthy(&mut self, connection_id: u64) -> bool;
+
+  /// Increment a counter of the host that an upstream connection goes to, as the router does for
+  /// its upstream requests. The connection can be one that [`Self::upstream_put_outlier_result`]
+  /// accepts. Returns false if the host of the connection is unknown.
+  fn upstream_increment_host_stat(
+    &mut self,
+    connection_id: u64,
+    stat: abi::envoy_dynamic_module_type_network_filter_upstream_host_stat,
+  ) -> bool;
+
+  /// Charge the status of a response, or of the local reply that stands for it, to the stats of a
+  /// cluster as the router does, such as `upstream_rq_2xx`, with Envoy's HTTP code stats.
+  /// `connection_id` is the upstream connection that the response came on, or 0 for none; a canary
+  /// host makes the response a canary's, and the zone of the host names the zone stats. `prefix`
+  /// is the prefix of the stats in the cluster's scope, such as the value of
+  /// `x-envoy-upstream-alt-stat-name`, or empty. The virtual host, virtual cluster and route stat
+  /// prefix name the stats in the server's scope, and are empty for none.
+  /// `exclude_http_code_stats` leaves out the code stats directly under the prefix, as the router
+  /// does for gRPC requests with `suppress_grpc_request_failure_code_stats`. Returns false if the
+  /// cluster is unknown.
+  #[allow(clippy::too_many_arguments)]
+  fn cluster_charge_response_code(
+    &mut self,
+    cluster_name: &str,
+    connection_id: u64,
+    prefix: &str,
+    response_code: u32,
+    upstream_canary: bool,
+    internal_request: bool,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+    exclude_http_code_stats: bool,
+  ) -> bool;
+
+  /// Record the time from the end of a request to the end of its response in the
+  /// `upstream_rq_time` histograms of a cluster, as the router does, under the names that
+  /// [`Self::cluster_charge_response_code`] charges. Returns false if the cluster is unknown.
+  #[allow(clippy::too_many_arguments)]
+  fn cluster_charge_response_time(
+    &mut self,
+    cluster_name: &str,
+    connection_id: u64,
+    prefix: &str,
+    response_time_ms: u64,
+    upstream_canary: bool,
+    internal_request: bool,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+  ) -> bool;
+
+  /// Charge one of the gRPC stats of a cluster as the gRPC stats, gRPC-Web and gRPC HTTP/1.1
+  /// bridge filters do: under `cluster.<name>.grpc.<service>.<method>.` or
+  /// `cluster.<name>.grpc-web.<service>.<method>.`, or directly under the protocol when `service`
+  /// and `method` are both empty.
+  ///
+  /// `configured_names` is whether the service and the method come from the configuration of the
+  /// module instead of from a request: Envoy keeps such names in its symbol table for good, so it
+  /// must only be true for names that are bounded in number. `grpc_status` is the value of
+  /// `grpc-status` for the `Status` stat, and `value` is what is added to a message count or the
+  /// milliseconds recorded in `upstream_rq_time`.
+  ///
+  /// Returns false if the cluster is unknown, the stat is not kept for the protocol, or only one
+  /// of `service` and `method` is empty.
+  #[allow(clippy::too_many_arguments)]
+  fn cluster_charge_grpc_stat(
+    &mut self,
+    cluster_name: &str,
+    protocol: abi::envoy_dynamic_module_type_network_filter_cluster_grpc_protocol,
+    service: &[u8],
+    method: &[u8],
+    configured_names: bool,
+    stat: abi::envoy_dynamic_module_type_network_filter_cluster_grpc_stat,
+    grpc_status: &[u8],
+    value: u64,
+  ) -> bool;
+
+  /// Add `value` to a counter in the stats scope of a cluster by the counter's name in the scope:
+  /// for the name `ext_authz.denied` it is `cluster.<cluster_name>.ext_authz.denied`. These are the
+  /// stats that filters such as the external authorization and rate limit filters keep by upstream
+  /// cluster, and the counters the router charges by name: those of the cluster's traffic stats,
+  /// such as `upstream_rq_retry`, and the code stats of a retried response under `retry.`, such as
+  /// `retry.upstream_rq_503`. The counter is created when it is first added to.
+  ///
+  /// Envoy keeps the name in its symbol table for as long as the counter lives, so the name must
+  /// be one of a bounded number, and never one that a request can choose.
+  ///
+  /// Returns false if the cluster is unknown or the name is empty.
+  fn cluster_increment_counter(&mut self, cluster_name: &str, name: &str, value: u64) -> bool;
+
+  /// Start the span of a request with the tracer of the filter's configuration, as the HTTP
+  /// connection manager does. The tracer reads the trace context of the request from
+  /// `request_headers`, whose keys are in lower case, and what it changes of them is returned by
+  /// [`EnvoyNetworkFilter::trace_context_changes`] until the next call that takes headers.
+  ///
+  /// `egress` is whether the span is of an egress operation instead of an ingress one,
+  /// `spawn_upstream_span` is whether upstream requests get spans of their own, `traced` and
+  /// `reason` are the tracing decision of the request, and `start_time_ns` is when the request
+  /// started in nanoseconds since the Unix epoch, or 0 for now.
+  ///
+  /// The span is finished, and reported if it is sampled, when it is dropped. Returns None if the
+  /// configuration has no tracer.
+  fn start_span<'a>(
+    &mut self,
+    request_headers: &'a [(&'a [u8], &'a [u8])],
+    egress: bool,
+    spawn_upstream_span: bool,
+    traced: bool,
+    reason: abi::envoy_dynamic_module_type_network_filter_trace_reason,
+    start_time_ns: u64,
+  ) -> Option<NetworkSpan>;
+
+  /// The changes that the tracer made to the headers given to the last
+  /// [`EnvoyNetworkFilter::start_span`] or [`EnvoyNetworkFilter::span_inject_context`], in the
+  /// order it made them. A change with a value sets the one header of its key to the value, and a
+  /// change without one removes the headers of its key.
+  fn trace_context_changes(&mut self) -> Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+  /// Record an event in a span at a time in nanoseconds since the Unix epoch.
+  fn span_log(&mut self, span: &NetworkSpan, timestamp_ns: u64, event: &str);
+
+  /// Start a span that is a child of another, as the router does for an upstream request, with
+  /// `egress` and `spawn_upstream_span` as given to [`EnvoyNetworkFilter::start_span`] and
+  /// `start_time_ns` in nanoseconds since the Unix epoch, or 0 for now. Returns None if the tracer
+  /// starts no child span.
+  fn span_spawn_child(
+    &mut self,
+    span: &NetworkSpan,
+    egress: bool,
+    spawn_upstream_span: bool,
+    name: &str,
+    start_time_ns: u64,
+  ) -> Option<NetworkSpan>;
+
+  /// Have a span write its trace context to the headers of a request that goes upstream, whose
+  /// keys are in lower case. What the span changes of them is returned by
+  /// [`EnvoyNetworkFilter::trace_context_changes`] until the next call that takes headers, for the
+  /// module to apply to the request. `connection_id` is the upstream connection that the request
+  /// goes to, whose host and cluster the span is told, or 0 for none. Returns false if the headers
+  /// are not valid.
+  fn span_inject_context<'a>(
+    &mut self,
+    span: &NetworkSpan,
+    request_headers: &'a [(&'a [u8], &'a [u8])],
+    connection_id: u64,
+  ) -> bool;
+
+  /// Increment a counter of a virtual cluster, under
+  /// `vhost.<virtual_host_name>.vcluster.<virtual_cluster_name>.` if `virtual_cluster_name` is not
+  /// empty, and of a route, under `vhost.<virtual_host_name>.route.<route_stat_prefix>.` if
+  /// `route_stat_prefix` is not empty, as the router does. Returns false if the stat is invalid.
+  fn increment_route_stat(
+    &mut self,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+    stat: abi::envoy_dynamic_module_type_network_filter_route_stat,
+  ) -> bool;
+
   /// Increment the counter with the given id.
   fn increment_counter(
     &self,
@@ -570,6 +1769,17 @@ pub trait EnvoyNetworkFilter {
   ///
   /// This is useful for implementing scale-to-zero logic or custom load balancing decisions.
   fn get_cluster_host_count(&self, cluster_name: &str, priority: u32) -> Option<ClusterHostCount>;
+
+  /// Retrieve what the router reads of the HTTP protocol options of a cluster for each request to
+  /// it: the versions of HTTP they pick for a request of `downstream_protocol`, as the router picks
+  /// the HTTP connection pool for it, several for a cluster that negotiates the version with ALPN,
+  /// most preferred first; and the parts of its `upstream_http_protocol_options` and common HTTP
+  /// protocol options it acts on. Returns None if the cluster is not found.
+  fn get_cluster_http_options(
+    &self,
+    cluster_name: &str,
+    downstream_protocol: abi::envoy_dynamic_module_type_http_protocol,
+  ) -> Option<(UpstreamHttpProtocols, ClusterUpstreamHttpProtocolOptions)>;
 
   /// Get the upstream host address and port if an upstream host is selected.
   /// Returns None if no upstream host is set or the address is not an IP.
@@ -1144,6 +2354,51 @@ impl EnvoyNetworkFilterConfig for EnvoyNetworkFilterConfigImpl {
     Ok(EnvoyHistogramId(id))
   }
 
+  fn define_root_counter(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyCounterId, envoy_dynamic_module_type_metrics_result> {
+    let mut id: usize = 0;
+    Result::from(unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_define_root_counter(
+        self.raw,
+        str_to_module_buffer(name),
+        &mut id,
+      )
+    })?;
+    Ok(EnvoyCounterId(id))
+  }
+
+  fn define_root_gauge(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyGaugeId, envoy_dynamic_module_type_metrics_result> {
+    let mut id: usize = 0;
+    Result::from(unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_define_root_gauge(
+        self.raw,
+        str_to_module_buffer(name),
+        &mut id,
+      )
+    })?;
+    Ok(EnvoyGaugeId(id))
+  }
+
+  fn define_root_histogram(
+    &mut self,
+    name: &str,
+  ) -> Result<EnvoyHistogramId, envoy_dynamic_module_type_metrics_result> {
+    let mut id: usize = 0;
+    Result::from(unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_define_root_histogram(
+        self.raw,
+        str_to_module_buffer(name),
+        &mut id,
+      )
+    })?;
+    Ok(EnvoyHistogramId(id))
+  }
+
   fn increment_counter(
     &self,
     id: EnvoyCounterId,
@@ -1246,6 +2501,67 @@ impl EnvoyNetworkFilterConfig for EnvoyNetworkFilterConfigImpl {
       )
     })
   }
+
+  fn subscribe_route_configuration(
+    &mut self,
+    config_source: &[u8],
+    route_config_name: &str,
+    stat_prefix: &str,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration(
+        self.raw,
+        bytes_to_module_buffer(config_source),
+        str_to_module_buffer(route_config_name),
+        str_to_module_buffer(stat_prefix),
+      )
+    }
+  }
+
+  fn set_tracer(&mut self, provider: &[u8]) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_config_set_tracer(
+        self.raw,
+        bytes_to_module_buffer(provider),
+      )
+    }
+  }
+
+  fn subscribe_generic_secret(&mut self, sds_secret_config: &[u8]) -> Option<(u64, Vec<u8>)> {
+    subscribe_generic_secret(self.raw, sds_secret_config)
+  }
+
+  fn generic_secrets(&self) -> impl EnvoyNetworkFilterConfigSecrets + 'static {
+    EnvoyNetworkFilterConfigSecretsImpl { raw: self.raw }
+  }
+
+  fn threads(&self) -> impl EnvoyNetworkFilterConfigThreads + 'static {
+    EnvoyNetworkFilterConfigThreadsImpl { raw: self.raw }
+  }
+}
+
+/// A copy of a string that Envoy owns.
+fn envoy_buffer_to_string(buffer: &abi::envoy_dynamic_module_type_envoy_buffer) -> String {
+  if buffer.ptr.is_null() || buffer.length == 0 {
+    return String::new();
+  }
+  let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr as *const u8, buffer.length) };
+  String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The headers of a request as the ABI takes them.
+fn to_module_http_headers(
+  headers: &[(&[u8], &[u8])],
+) -> Vec<abi::envoy_dynamic_module_type_module_http_header> {
+  headers
+    .iter()
+    .map(|(k, v)| abi::envoy_dynamic_module_type_module_http_header {
+      key_ptr: k.as_ptr() as *const _,
+      key_length: k.len(),
+      value_ptr: v.as_ptr() as *const _,
+      value_length: v.len(),
+    })
+    .collect()
 }
 
 /// The implementation of [`EnvoyNetworkFilter`] for the Envoy network filter.
@@ -1259,12 +2575,93 @@ impl EnvoyNetworkFilterImpl {
   }
 }
 
+fn ssl_string<'a>(
+  raw: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  get: unsafe extern "C" fn(
+    abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  ) -> bool,
+) -> Option<EnvoyBuffer<'a>> {
+  let mut result = abi::envoy_dynamic_module_type_envoy_buffer {
+    ptr: std::ptr::null(),
+    length: 0,
+  };
+  let success = unsafe { get(raw, &mut result) };
+  if success && !result.ptr.is_null() && result.length > 0 {
+    Some(unsafe { EnvoyBuffer::new_from_raw(result.ptr as *const _, result.length) })
+  } else {
+    None
+  }
+}
+
+fn ssl_strings<'a>(
+  raw: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  size: unsafe extern "C" fn(abi::envoy_dynamic_module_type_network_filter_envoy_ptr) -> usize,
+  get: unsafe extern "C" fn(
+    abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  ) -> bool,
+) -> Vec<EnvoyBuffer<'a>> {
+  let size = unsafe { size(raw) };
+  if size == 0 {
+    return Vec::new();
+  }
+  let mut buffers: Vec<EnvoyBuffer> = Vec::with_capacity(size);
+  if !unsafe { get(raw, buffers.as_mut_ptr() as *mut _) } {
+    return Vec::new();
+  }
+  unsafe {
+    buffers.set_len(size);
+  }
+  buffers
+}
+
+/// The ABI form of `options`, which borrows from it.
+fn raw_connect_options(
+  options: &UpstreamConnectOptions,
+) -> abi::envoy_dynamic_module_type_network_filter_upstream_connect_options {
+  abi::envoy_dynamic_module_type_network_filter_upstream_connect_options {
+    has_hash_key: options.hash_key.is_some(),
+    hash_key: options.hash_key.unwrap_or(0),
+    skipped_host_ids: if options.skipped_host_ids.is_empty() {
+      std::ptr::null()
+    } else {
+      options.skipped_host_ids.as_ptr()
+    },
+    skipped_host_ids_size: options.skipped_host_ids.len(),
+    skip_canary_hosts: options.skip_canary_hosts,
+    host_selection_retry_count: options.host_selection_retry_count,
+    metadata_match: optional_module_buffer(options.metadata_match.as_deref()),
+    high_priority: options.high_priority,
+    request_metadata_match: optional_module_buffer(options.request_metadata_match.as_deref()),
+    override_host: optional_module_buffer(options.override_host.as_deref().map(str::as_bytes)),
+    override_host_strict: options.override_host_strict,
+    half_close: options.half_close,
+    server_name: optional_module_buffer(options.server_name.as_deref().map(str::as_bytes)),
+    verify_san: optional_module_buffer(options.verify_san.as_deref().map(str::as_bytes)),
+    alpn: optional_module_buffer(options.alpn.map(str::as_bytes)),
+    retry_priority_id: options.retry_priority_id.unwrap_or(0),
+  }
+}
+
 impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
   fn get_read_buffer_chunks(&mut self) -> (Vec<EnvoyBuffer<'_>>, usize) {
     let raw = self.raw;
     let count =
       unsafe { abi::envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks_size(raw) };
     read_buffer_chunks(count, |chunks| unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks(raw, chunks)
+    })
+  }
+
+  fn get_read_buffer_chunks_into<'a>(
+    &'a mut self,
+    chunks: &mut [EnvoyBuffer<'a>],
+  ) -> Option<(usize, usize)> {
+    let raw = self.raw;
+    let count =
+      unsafe { abi::envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks_size(raw) };
+    fill_buffer_chunks(chunks, count, |chunks| unsafe {
       abi::envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks(raw, chunks)
     })
   }
@@ -1289,6 +2686,18 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     unsafe {
       abi::envoy_dynamic_module_callback_network_filter_drain_write_buffer(self.raw, length);
     }
+  }
+
+  fn take_read_slices(&mut self, connection_id: u64, slices: &mut Vec<EnvoySlice>) {
+    let raw = self.raw;
+    take_slices(slices, |out, room| unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_take_read_slices(
+        raw,
+        connection_id,
+        out,
+        room,
+      )
+    });
   }
 
   fn prepend_read_buffer(&mut self, data: &[u8]) {
@@ -1353,6 +2762,27 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     }
   }
 
+  unsafe fn write_pieces(
+    &mut self,
+    connection_id: u64,
+    data: &[abi::envoy_dynamic_module_type_module_buffer],
+    release: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+    ctx: *mut std::ffi::c_void,
+    end_stream: bool,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_write_pieces(
+        self.raw,
+        connection_id,
+        data.as_ptr() as *mut _,
+        data.len(),
+        release,
+        ctx,
+        end_stream,
+      )
+    }
+  }
+
   fn inject_write_data(&mut self, data: &[u8], end_stream: bool) {
     unsafe {
       let buffer = abi::envoy_dynamic_module_type_module_buffer {
@@ -1374,6 +2804,47 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
   fn close(&mut self, close_type: abi::envoy_dynamic_module_type_network_connection_close_type) {
     unsafe {
       abi::envoy_dynamic_module_callback_network_filter_close(self.raw, close_type);
+    }
+  }
+
+  fn set_delayed_close_timeout(&mut self, timeout: std::time::Duration) {
+    let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(self.raw, millis);
+    }
+  }
+
+  fn should_drain_close(&mut self, ramp_factor: f64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_should_drain_close(self.raw, ramp_factor)
+    }
+  }
+
+  fn is_health_check_failed(&mut self) -> bool {
+    unsafe { abi::envoy_dynamic_module_callback_network_filter_is_health_check_failed(self.raw) }
+  }
+
+  fn get_proactive_drain_delay(
+    &mut self,
+    grace_period: std::time::Duration,
+    window_start_factor: f64,
+  ) -> std::time::Duration {
+    let millis = u64::try_from(grace_period.as_millis()).unwrap_or(u64::MAX);
+    std::time::Duration::from_millis(unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay(
+        self.raw,
+        millis,
+        window_start_factor,
+      )
+    })
+  }
+
+  fn get_overload_action_state(&mut self, name: &str) -> f64 {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+        self.raw,
+        crate::str_to_module_buffer(name),
+      )
     }
   }
 
@@ -1547,6 +3018,41 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     ))
   }
 
+  fn get_direct_local_address(&self) -> (Option<(EnvoyBuffer<'_>, u32)>, bool) {
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null(),
+      length: 0,
+    };
+    let mut port: u32 = 0;
+    let mut restored = false;
+    let result = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+        self.raw,
+        &mut address as *mut _ as *mut _,
+        &mut port,
+        &mut restored,
+      )
+    };
+    if !result || address.length == 0 || address.ptr.is_null() {
+      return (None, restored);
+    }
+    (
+      Some((
+        unsafe { EnvoyBuffer::new_from_raw(address.ptr as *const _, address.length) },
+        port,
+      )),
+      restored,
+    )
+  }
+
+  fn add_proxy_protocol_connection_state(&mut self) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(
+        self.raw,
+      )
+    }
+  }
+
   fn get_ssl_uri_sans(&self) -> Vec<EnvoyBuffer<'_>> {
     let size =
       unsafe { abi::envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans_size(self.raw) };
@@ -1609,6 +3115,29 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     } else {
       None
     }
+  }
+
+  fn get_ssl_issuer(&self) -> Option<EnvoyBuffer<'_>> {
+    ssl_string(
+      self.raw,
+      abi::envoy_dynamic_module_callback_network_filter_get_ssl_issuer,
+    )
+  }
+
+  fn get_ssl_peer_certificate_chain(&self) -> Vec<EnvoyBuffer<'_>> {
+    ssl_strings(
+      self.raw,
+      abi::envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size,
+      abi::envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain,
+    )
+  }
+
+  fn get_ssl_local_uri_sans(&self) -> Vec<EnvoyBuffer<'_>> {
+    ssl_strings(
+      self.raw,
+      abi::envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size,
+      abi::envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans,
+    )
   }
 
   fn set_filter_state_bytes(&mut self, key: &[u8], value: &[u8]) -> bool {
@@ -2002,6 +3531,511 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     (result, callout_id)
   }
 
+  fn upstream_connect(
+    &mut self,
+    cluster_name: &str,
+    options: &UpstreamConnectOptions,
+  ) -> UpstreamConnectResult {
+    use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
+    let mut connection_id: u64 = 0;
+    let mut reason =
+      abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason::LocalConnectionFailure;
+    let raw_options = raw_connect_options(options);
+    let result = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_connect(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        &raw_options,
+        &mut connection_id,
+        &mut reason,
+      )
+    };
+    match result {
+      R::Ready => UpstreamConnectResult::Ready(connection_id),
+      R::Pending => UpstreamConnectResult::Pending(connection_id),
+      R::ClusterNotFound => UpstreamConnectResult::ClusterNotFound,
+      R::NoHealthyUpstream => UpstreamConnectResult::NoHealthyUpstream,
+      R::Failed => UpstreamConnectResult::Failed(reason),
+    }
+  }
+
+  fn cluster_choose_host<'a>(
+    &'a mut self,
+    cluster_name: &str,
+    options: &UpstreamConnectOptions,
+  ) -> Option<(u64, EnvoyBuffer<'a>)> {
+    let raw_options = raw_connect_options(options);
+    let mut host_id: u64 = 0;
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    let chosen = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_choose_host(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        &raw_options,
+        &mut host_id,
+        &mut address,
+      )
+    };
+    chosen.then(|| {
+      (host_id, unsafe {
+        EnvoyBuffer::new_from_raw(address.ptr as *const _, address.length)
+      })
+    })
+  }
+
+  fn write_to(&mut self, connection_id: u64, data: &[u8], end_stream: bool) -> bool {
+    let mut piece = bytes_to_module_buffer(data);
+    // SAFETY: without a release, Envoy copies the piece before this returns.
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_write_pieces(
+        self.raw,
+        connection_id,
+        &mut piece,
+        1,
+        None,
+        std::ptr::null_mut(),
+        end_stream,
+      )
+    }
+  }
+
+  fn cluster_resource_acquire(
+    &mut self,
+    cluster: &str,
+    resource: abi::envoy_dynamic_module_type_network_filter_cluster_resource,
+    high_priority: bool,
+  ) -> Option<ClusterResource> {
+    let handle = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_resource_acquire(
+        self.raw,
+        str_to_module_buffer(cluster),
+        resource,
+        high_priority,
+      )
+    };
+    std::ptr::NonNull::new(handle).map(ClusterResource)
+  }
+
+  fn upstream_release(&mut self, connection_id: u64, state: Option<UpstreamState>) -> bool {
+    let state = state.map_or(std::ptr::null_mut(), upstream_state_into_raw);
+    let released = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_release(
+        self.raw,
+        connection_id,
+        state,
+      )
+    };
+    if !released && !state.is_null() {
+      drop(unsafe { upstream_state_from_raw(state) });
+    }
+    released
+  }
+
+  fn upstream_take_state(&mut self, connection_id: u64) -> Option<UpstreamState> {
+    let state = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_take_state(self.raw, connection_id)
+    };
+    (!state.is_null()).then(|| unsafe { upstream_state_from_raw(state) })
+  }
+
+  fn upstream_close(&mut self, connection_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_close(self.raw, connection_id)
+    }
+  }
+
+  fn upstream_read_disable(&mut self, connection_id: u64, disable: bool) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+        self.raw,
+        connection_id,
+        disable,
+      )
+    }
+  }
+
+  fn upstream_is_draining(&self, connection_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_is_draining(
+        self.raw,
+        connection_id,
+      )
+    }
+  }
+
+  fn new_retry_priority(&mut self, config: &[u8], max_retries: u32) -> Option<u64> {
+    let id = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_retry_priority_new(
+        self.raw,
+        bytes_to_module_buffer(config),
+        max_retries,
+      )
+    };
+    (id != 0).then_some(id)
+  }
+
+  fn retry_priority_on_host_attempted(
+    &mut self,
+    retry_priority_id: u64,
+    connection_id: u64,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted(
+        self.raw,
+        retry_priority_id,
+        connection_id,
+      )
+    }
+  }
+
+  fn delete_retry_priority(&mut self, retry_priority_id: u64) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_retry_priority_delete(
+        self.raw,
+        retry_priority_id,
+      )
+    }
+  }
+
+  fn upstream_host(&self, connection_id: u64) -> Option<UpstreamHost<'_>> {
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    let mut hostname = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    let mut id = 0;
+    let mut tls = false;
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_get_host(
+        self.raw,
+        connection_id,
+        &mut address,
+        &mut hostname,
+        &mut id,
+        &mut tls,
+      )
+    } {
+      return None;
+    }
+    Some(unsafe {
+      UpstreamHost {
+        address: EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length),
+        hostname: EnvoyBuffer::new_from_raw(hostname.ptr as *const u8, hostname.length),
+        id,
+        tls,
+      }
+    })
+  }
+
+  fn negotiated_protocol(&self, connection_id: u64) -> Option<EnvoyBuffer<'_>> {
+    let mut protocol = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_negotiated_protocol(
+        self.raw,
+        connection_id,
+        &mut protocol,
+      )
+    } {
+      return None;
+    }
+    Some(unsafe { EnvoyBuffer::new_from_raw(protocol.ptr as *const u8, protocol.length) })
+  }
+
+  fn upstream_local_address(&self, connection_id: u64) -> Option<EnvoyBuffer<'_>> {
+    let mut address = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    };
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+        self.raw,
+        connection_id,
+        &mut address,
+      )
+    } {
+      return None;
+    }
+    Some(unsafe { EnvoyBuffer::new_from_raw(address.ptr as *const u8, address.length) })
+  }
+
+  fn upstream_put_outlier_result(
+    &mut self,
+    connection_id: u64,
+    result: abi::envoy_dynamic_module_type_network_filter_upstream_outlier_result,
+    http_status: u32,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_put_outlier_result(
+        self.raw,
+        connection_id,
+        result,
+        http_status,
+      )
+    }
+  }
+
+  fn upstream_set_host_unhealthy(&mut self, connection_id: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_set_host_unhealthy(
+        self.raw,
+        connection_id,
+      )
+    }
+  }
+
+  fn upstream_increment_host_stat(
+    &mut self,
+    connection_id: u64,
+    stat: abi::envoy_dynamic_module_type_network_filter_upstream_host_stat,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_upstream_increment_host_stat(
+        self.raw,
+        connection_id,
+        stat,
+      )
+    }
+  }
+
+  fn cluster_charge_response_code(
+    &mut self,
+    cluster_name: &str,
+    connection_id: u64,
+    prefix: &str,
+    response_code: u32,
+    upstream_canary: bool,
+    internal_request: bool,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+    exclude_http_code_stats: bool,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_charge_response_code(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        connection_id,
+        str_to_module_buffer(prefix),
+        response_code,
+        upstream_canary,
+        internal_request,
+        str_to_module_buffer(virtual_host_name),
+        str_to_module_buffer(virtual_cluster_name),
+        str_to_module_buffer(route_stat_prefix),
+        exclude_http_code_stats,
+      )
+    }
+  }
+
+  fn cluster_charge_response_time(
+    &mut self,
+    cluster_name: &str,
+    connection_id: u64,
+    prefix: &str,
+    response_time_ms: u64,
+    upstream_canary: bool,
+    internal_request: bool,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_charge_response_time(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        connection_id,
+        str_to_module_buffer(prefix),
+        response_time_ms,
+        upstream_canary,
+        internal_request,
+        str_to_module_buffer(virtual_host_name),
+        str_to_module_buffer(virtual_cluster_name),
+        str_to_module_buffer(route_stat_prefix),
+      )
+    }
+  }
+
+  fn cluster_charge_grpc_stat(
+    &mut self,
+    cluster_name: &str,
+    protocol: abi::envoy_dynamic_module_type_network_filter_cluster_grpc_protocol,
+    service: &[u8],
+    method: &[u8],
+    configured_names: bool,
+    stat: abi::envoy_dynamic_module_type_network_filter_cluster_grpc_stat,
+    grpc_status: &[u8],
+    value: u64,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        protocol,
+        bytes_to_module_buffer(service),
+        bytes_to_module_buffer(method),
+        configured_names,
+        stat,
+        bytes_to_module_buffer(grpc_status),
+        value,
+      )
+    }
+  }
+
+  fn cluster_increment_counter(&mut self, cluster_name: &str, name: &str, value: u64) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_cluster_increment_counter(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        str_to_module_buffer(name),
+        value,
+      )
+    }
+  }
+
+  fn start_span<'a>(
+    &mut self,
+    request_headers: &'a [(&'a [u8], &'a [u8])],
+    egress: bool,
+    spawn_upstream_span: bool,
+    traced: bool,
+    reason: abi::envoy_dynamic_module_type_network_filter_trace_reason,
+    start_time_ns: u64,
+  ) -> Option<NetworkSpan> {
+    let headers = to_module_http_headers(request_headers);
+    let span = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_start_span(
+        self.raw,
+        headers.as_ptr(),
+        headers.len(),
+        egress,
+        spawn_upstream_span,
+        traced,
+        reason,
+        start_time_ns,
+      )
+    };
+    std::ptr::NonNull::new(span).map(NetworkSpan)
+  }
+
+  fn trace_context_changes(&mut self) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+    let size = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size(self.raw)
+    };
+    if size == 0 {
+      return Vec::new();
+    }
+    let mut changes = vec![
+      abi::envoy_dynamic_module_type_envoy_http_header {
+        key_ptr: std::ptr::null_mut(),
+        key_length: 0,
+        value_ptr: std::ptr::null_mut(),
+        value_length: 0,
+      };
+      size
+    ];
+    let written = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_trace_context_changes(
+        self.raw,
+        changes.as_mut_ptr(),
+      )
+    };
+    changes.truncate(written.min(size));
+    changes
+      .iter()
+      .map(|change| {
+        let bytes = |ptr: *const u8, length: usize| {
+          if length == 0 {
+            Vec::new()
+          } else {
+            unsafe { std::slice::from_raw_parts(ptr, length) }.to_vec()
+          }
+        };
+        (
+          bytes(change.key_ptr as *const u8, change.key_length),
+          (!change.value_ptr.is_null())
+            .then(|| bytes(change.value_ptr as *const u8, change.value_length)),
+        )
+      })
+      .collect()
+  }
+
+  fn span_log(&mut self, span: &NetworkSpan, timestamp_ns: u64, event: &str) {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_span_log(
+        self.raw,
+        span.raw(),
+        timestamp_ns,
+        str_to_module_buffer(event),
+      )
+    }
+  }
+
+  fn span_spawn_child(
+    &mut self,
+    span: &NetworkSpan,
+    egress: bool,
+    spawn_upstream_span: bool,
+    name: &str,
+    start_time_ns: u64,
+  ) -> Option<NetworkSpan> {
+    let child = unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_span_spawn_child(
+        self.raw,
+        span.raw(),
+        egress,
+        spawn_upstream_span,
+        str_to_module_buffer(name),
+        start_time_ns,
+      )
+    };
+    std::ptr::NonNull::new(child).map(NetworkSpan)
+  }
+
+  fn span_inject_context<'a>(
+    &mut self,
+    span: &NetworkSpan,
+    request_headers: &'a [(&'a [u8], &'a [u8])],
+    connection_id: u64,
+  ) -> bool {
+    let headers = to_module_http_headers(request_headers);
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_span_inject_context(
+        self.raw,
+        span.raw(),
+        headers.as_ptr(),
+        headers.len(),
+        connection_id,
+      )
+    }
+  }
+
+  fn increment_route_stat(
+    &mut self,
+    virtual_host_name: &str,
+    virtual_cluster_name: &str,
+    route_stat_prefix: &str,
+    stat: abi::envoy_dynamic_module_type_network_filter_route_stat,
+  ) -> bool {
+    unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_increment_route_stat(
+        self.raw,
+        str_to_module_buffer(virtual_host_name),
+        str_to_module_buffer(virtual_cluster_name),
+        str_to_module_buffer(route_stat_prefix),
+        stat,
+      )
+    }
+  }
+
   fn increment_counter(
     &self,
     id: EnvoyCounterId,
@@ -2079,6 +4113,54 @@ impl EnvoyNetworkFilter for EnvoyNetworkFilterImpl {
     } else {
       Err(res)
     }
+  }
+
+  fn get_cluster_http_options(
+    &self,
+    cluster_name: &str,
+    downstream_protocol: abi::envoy_dynamic_module_type_http_protocol,
+  ) -> Option<(UpstreamHttpProtocols, ClusterUpstreamHttpProtocolOptions)> {
+    let mut options = abi::envoy_dynamic_module_type_network_filter_cluster_http_options {
+      protocols: [abi::envoy_dynamic_module_type_http_protocol::Http11; 4],
+      protocols_size: 0,
+      auto_sni: false,
+      auto_san_validation: false,
+      override_auto_sni_header: abi::envoy_dynamic_module_type_envoy_buffer {
+        ptr: std::ptr::null_mut(),
+        length: 0,
+      },
+      max_stream_duration_ms: 0,
+    };
+    if !unsafe {
+      abi::envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+        self.raw,
+        str_to_module_buffer(cluster_name),
+        downstream_protocol,
+        &mut options,
+      )
+    } {
+      return None;
+    }
+    let header = options.override_auto_sni_header;
+    Some((
+      UpstreamHttpProtocols {
+        protocols: options.protocols,
+        len: options.protocols_size.min(options.protocols.len()),
+      },
+      ClusterUpstreamHttpProtocolOptions {
+        auto_sni: options.auto_sni,
+        auto_san_validation: options.auto_san_validation,
+        max_stream_duration_ms: options.max_stream_duration_ms,
+        override_auto_sni_header: if header.ptr.is_null() {
+          String::new()
+        } else {
+          String::from_utf8_lossy(unsafe {
+            std::slice::from_raw_parts(header.ptr as *const u8, header.length)
+          })
+          .into_owned()
+        },
+      },
+    ))
   }
 
   fn get_cluster_host_count(&self, cluster_name: &str, priority: u32) -> Option<ClusterHostCount> {
@@ -2613,6 +4695,91 @@ ffi_export! {
 }
 
 ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_config_route_configuration(
+    filter_config_ptr: abi::envoy_dynamic_module_type_network_filter_config_module_ptr,
+    route_config_name: abi::envoy_dynamic_module_type_envoy_buffer,
+    route_configuration: abi::envoy_dynamic_module_type_envoy_buffer,
+    version: abi::envoy_dynamic_module_type_envoy_buffer,
+  ) -> bool {
+    let filter_config = {
+      let raw = filter_config_ptr as *const *const dyn NetworkFilterConfig<EnvoyNetworkFilterImpl>;
+      unsafe { &**raw }
+    };
+    let text = |b: abi::envoy_dynamic_module_type_envoy_buffer| {
+      let bytes = unsafe { EnvoyBuffer::new_from_raw(b.ptr as *const _, b.length) };
+      String::from_utf8_lossy(bytes.as_slice()).into_owned()
+    };
+    let (ptr, length) = (route_configuration.ptr, route_configuration.length);
+    let route_configuration = unsafe { EnvoyBuffer::new_from_raw(ptr as *const _, length) };
+    filter_config.on_route_configuration(
+      &text(route_config_name),
+      route_configuration.as_slice(),
+      &text(version),
+    )
+  }
+  on_panic = false
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_config_generic_secret(
+    filter_config_ptr: abi::envoy_dynamic_module_type_network_filter_config_module_ptr,
+    subscription_id: u64,
+    secret: abi::envoy_dynamic_module_type_envoy_buffer,
+  ) {
+    let filter_config = {
+      let raw = filter_config_ptr as *const *const dyn NetworkFilterConfig<EnvoyNetworkFilterImpl>;
+      unsafe { &**raw }
+    };
+    let secret = unsafe { EnvoyBuffer::new_from_raw(secret.ptr as *const _, secret.length) };
+    filter_config.on_generic_secret(subscription_id, secret.as_slice());
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_config_grpc_stream_message(
+    filter_config_ptr: abi::envoy_dynamic_module_type_network_filter_config_module_ptr,
+    stream_id: u64,
+    message: abi::envoy_dynamic_module_type_envoy_buffer,
+  ) {
+    let filter_config = {
+      let raw = filter_config_ptr as *const *const dyn NetworkFilterConfig<EnvoyNetworkFilterImpl>;
+      unsafe { &**raw }
+    };
+    let message = unsafe { EnvoyBuffer::new_from_raw(message.ptr as *const _, message.length) };
+    filter_config.on_config_grpc_stream_message(stream_id, message.as_slice());
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_config_grpc_stream_close(
+    filter_config_ptr: abi::envoy_dynamic_module_type_network_filter_config_module_ptr,
+    stream_id: u64,
+    grpc_status: u64,
+    message: abi::envoy_dynamic_module_type_envoy_buffer,
+  ) {
+    let filter_config = {
+      let raw = filter_config_ptr as *const *const dyn NetworkFilterConfig<EnvoyNetworkFilterImpl>;
+      unsafe { &**raw }
+    };
+    let message = unsafe { EnvoyBuffer::new_from_raw(message.ptr as *const _, message.length) };
+    filter_config.on_config_grpc_stream_close(stream_id, grpc_status, message.as_slice());
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_config_timer(
+    filter_config_ptr: abi::envoy_dynamic_module_type_network_filter_config_module_ptr,
+    timer_id: u64,
+  ) {
+    let filter_config = {
+      let raw = filter_config_ptr as *const *const dyn NetworkFilterConfig<EnvoyNetworkFilterImpl>;
+      unsafe { &**raw }
+    };
+    filter_config.on_config_timer(timer_id);
+  }
+}
+
+ffi_export! {
   fn envoy_dynamic_module_on_network_filter_above_write_buffer_high_watermark(
     envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
     filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
@@ -2654,6 +4821,19 @@ ffi_export! {
 }
 
 ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_drain(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    filter.on_drain(&mut EnvoyNetworkFilterImpl::new(envoy_ptr));
+  }
+}
+
+ffi_export! {
   fn envoy_dynamic_module_on_network_filter_write_buffer_drained(
     envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
     filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
@@ -2663,5 +4843,132 @@ ffi_export! {
     let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
     let filter = unsafe { &*filter };
     filter.on_write_buffer_drained(&mut EnvoyNetworkFilterImpl::new(envoy_ptr));
+  }
+}
+
+ffi_export! {
+  #[allow(clippy::not_unsafe_ptr_arg_deref)]
+  fn envoy_dynamic_module_on_network_filter_upstream_state_destroy(
+    state: abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+  ) {
+    drop(unsafe { upstream_state_from_raw(state) });
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_ready(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    filter.on_upstream_ready(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id);
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_failure(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    reason: abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+    transport_failure_reason: abi::envoy_dynamic_module_type_envoy_buffer,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    let transport_failure_reason = unsafe {
+      EnvoyBuffer::new_from_raw(
+        transport_failure_reason.ptr as *const _,
+        transport_failure_reason.length,
+      )
+    };
+    filter.on_upstream_failure(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+      reason,
+      transport_failure_reason,
+    );
+  }
+}
+
+ffi_export! {
+  /// # Safety
+  /// Caller must ensure `chunks` points to `chunks_size` valid buffers that live for the duration
+  /// of this call.
+  unsafe fn envoy_dynamic_module_on_network_filter_upstream_data(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    chunks: *const abi::envoy_dynamic_module_type_envoy_buffer,
+    chunks_size: usize,
+    end_stream: bool,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    let data = unsafe {
+      crate::ffi_helpers::slice_from_raw_or_empty(chunks as *const EnvoyBuffer, chunks_size)
+    };
+    filter.on_upstream_data(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+      data,
+      end_stream,
+    );
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_close(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+    event: abi::envoy_dynamic_module_type_network_connection_event,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    filter.on_upstream_close(&mut EnvoyNetworkFilterImpl::new(envoy_ptr), connection_id, event);
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_above_write_buffer_high_watermark(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    filter.on_upstream_above_write_buffer_high_watermark(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+    );
+  }
+}
+
+ffi_export! {
+  fn envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark(
+    envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+    filter_ptr: abi::envoy_dynamic_module_type_network_filter_module_ptr,
+    connection_id: u64,
+  ) {
+    // The hooks only ever take a shared reference to the filter, since Envoy can re-enter a hook
+    // of the same filter from inside another one.
+    let filter = filter_ptr as *const Box<dyn NetworkFilter<EnvoyNetworkFilterImpl>>;
+    let filter = unsafe { &*filter };
+    filter.on_upstream_below_write_buffer_low_watermark(
+      &mut EnvoyNetworkFilterImpl::new(envoy_ptr),
+      connection_id,
+    );
   }
 }

@@ -397,6 +397,7 @@ TEST_F(TcpConnPoolImplTest, DrainConnections) {
 
   EXPECT_CALL(*conn_pool_, onConnReleasedForTest());
   c1.releaseConn();
+  EXPECT_FALSE(c2.callbacks_.conn_data_->draining());
 
   {
     // This will destroy the ready connection and set requests remaining to 1 on the busy and
@@ -405,6 +406,8 @@ TEST_F(TcpConnPoolImplTest, DrainConnections) {
     conn_pool_->drainConnections(Envoy::ConnectionPool::DrainBehavior::DrainExistingConnections);
     dispatcher_.clearDeferredDeleteList();
   }
+  // The holder of the busy connection can tell that it drains.
+  EXPECT_TRUE(c2.callbacks_.conn_data_->draining());
   {
     // This will destroy the busy connection when the response finishes.
     EXPECT_CALL(*conn_pool_, onConnReleasedForTest());

@@ -75,6 +75,10 @@ public:
     void addUpstreamCallbacks(ConnectionPool::UpstreamCallbacks& callbacks) override {
       parent_->callbacks_ = &callbacks;
     }
+    bool draining() const override {
+      return parent_ != nullptr &&
+             parent_->state() == Envoy::ConnectionPool::ActiveClient::State::Draining;
+    }
     void release() { parent_ = nullptr; }
 
   protected:

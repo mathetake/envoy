@@ -5,16 +5,40 @@
 
 #include "envoy/access_log/access_log.h"
 #include "envoy/common/random_generator.h"
+#include "envoy/config/core/v3/config_source.pb.h"
+#include "envoy/config/subscription.h"
+#include "envoy/config/trace/v3/http_tracer.pb.h"
+#include "envoy/event/deferred_deletable.h"
 #include "envoy/event/dispatcher.h"
-#include "envoy/server/overload/load_shed_point.h"
+#include "envoy/event/timer.h"
+#include "envoy/extensions/transport_sockets/tls/v3/secret.pb.h"
+#include "envoy/grpc/async_client.h"
+#include "envoy/grpc/async_client_manager.h"
+#include "envoy/grpc/context.h"
+#include "envoy/http/context.h"
+#include "envoy/init/manager.h"
+#include "envoy/local_info/local_info.h"
+#include "envoy/network/drain_decision.h"
+#include "envoy/secret/secret_provider.h"
+#include "envoy/server/factory_context.h"
+#include "envoy/server/overload/overload_manager.h"
 #include "envoy/stats/scope.h"
+#include "envoy/thread_local/thread_local.h"
+#include "envoy/tracing/tracer.h"
+#include "envoy/tracing/tracer_manager.h"
 #include "envoy/upstream/cluster_manager.h"
 
+#include "source/common/common/logger.h"
 #include "source/common/common/statusor.h"
+#include "source/common/init/target_impl.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
 #include "source/extensions/dynamic_modules/dynamic_modules.h"
 #include "source/extensions/dynamic_modules/metric_registry.h"
 #include "source/extensions/dynamic_modules/scheduler.h"
+
+#include "absl/container/flat_hash_map.h"
+#include "absl/functional/any_invocable.h"
+#include "absl/synchronization/mutex.h"
 
 namespace Envoy {
 namespace Extensions {
@@ -42,6 +66,22 @@ using OnNetworkFilterWriteBufferDrainedType =
     decltype(&envoy_dynamic_module_on_network_filter_write_buffer_drained);
 using OnNetworkFilterTimerFiredType = decltype(&envoy_dynamic_module_on_network_filter_timer_fired);
 
+using OnNetworkFilterUpstreamReadyType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_ready);
+using OnNetworkFilterUpstreamFailureType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_failure);
+using OnNetworkFilterUpstreamDataType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_data);
+using OnNetworkFilterUpstreamCloseType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_close);
+using OnNetworkFilterUpstreamAboveWriteBufferHighWatermarkType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_above_write_buffer_high_watermark);
+using OnNetworkFilterUpstreamBelowWriteBufferLowWatermarkType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark);
+using OnNetworkFilterDrainType = decltype(&envoy_dynamic_module_on_network_filter_drain);
+using OnNetworkFilterUpstreamStateDestroyType =
+    decltype(&envoy_dynamic_module_on_network_filter_upstream_state_destroy);
+
 // The default custom stat namespace which prepends all user-defined metrics.
 // Note that the prefix is removed from the final output of ``/stats`` endpoints.
 // This can be overridden via the ``metrics_namespace`` field in ``DynamicModuleConfig``.
@@ -49,6 +89,185 @@ constexpr absl::string_view DefaultMetricsNamespace = "dynamicmodulescustom";
 
 class DynamicModuleNetworkFilterConfig;
 using DynamicModuleNetworkFilterConfigSharedPtr = std::shared_ptr<DynamicModuleNetworkFilterConfig>;
+using OnNetworkFilterConfigRouteConfigurationType =
+    decltype(&envoy_dynamic_module_on_network_filter_config_route_configuration);
+using OnNetworkFilterConfigGenericSecretType =
+    decltype(&envoy_dynamic_module_on_network_filter_config_generic_secret);
+using OnNetworkFilterConfigGrpcStreamMessageType =
+    decltype(&envoy_dynamic_module_on_network_filter_config_grpc_stream_message);
+using OnNetworkFilterConfigGrpcStreamCloseType =
+    decltype(&envoy_dynamic_module_on_network_filter_config_grpc_stream_close);
+using OnNetworkFilterConfigTimerType =
+    decltype(&envoy_dynamic_module_on_network_filter_config_timer);
+
+/**
+ * A route configuration that a module subscribed to over RDS. Like the HTTP connection manager's
+ * RDS subscription, it holds the initialization of the listener until its first update or its
+ * failure, and passes every update to the module on the main thread.
+ */
+class RouteConfigurationSubscription : public Config::SubscriptionCallbacks,
+                                       Logger::Loggable<Logger::Id::dynamic_modules> {
+public:
+  RouteConfigurationSubscription(DynamicModuleNetworkFilterConfig& config,
+                                 const std::string& route_config_name);
+
+  /**
+   * Subscribes and adds the subscription's init target to the listener's init manager.
+   */
+  absl::Status subscribe(const envoy::config::core::v3::ConfigSource& config_source,
+                         const std::string& stat_prefix,
+                         Config::SubscriptionFactory& subscription_factory, Stats::Scope& scope,
+                         ProtobufMessage::ValidationVisitor& validation_visitor,
+                         Init::Manager& init_manager);
+
+  // Config::SubscriptionCallbacks
+  absl::Status onConfigUpdate(const std::vector<Config::DecodedResourceRef>& resources,
+                              const std::string& version_info) override;
+  absl::Status onConfigUpdate(const std::vector<Config::DecodedResourceRef>& added_resources,
+                              const Protobuf::RepeatedPtrField<std::string>& removed_resources,
+                              const std::string& system_version_info) override;
+  void onConfigUpdateFailed(Config::ConfigUpdateFailureReason reason,
+                            const EnvoyException* e) override;
+
+private:
+  DynamicModuleNetworkFilterConfig& config_;
+  const std::string route_config_name_;
+  Init::TargetImpl init_target_;
+  Stats::ScopeSharedPtr scope_;
+  Config::SubscriptionPtr subscription_;
+};
+
+/**
+ * A generic secret that a module subscribed to. It keeps the secret as the module gets it, which
+ * is with its data sources read, and passes every update to the module on the main thread.
+ */
+class GenericSecretSubscription : Logger::Loggable<Logger::Id::dynamic_modules> {
+public:
+  GenericSecretSubscription(DynamicModuleNetworkFilterConfig& config, uint64_t id,
+                            Secret::GenericSecretConfigProviderSharedPtr provider, Api::Api& api);
+
+  /**
+   * Reads the secret as it is now. It fails when a data source of the secret cannot be read, and
+   * the subscription then keeps what it had.
+   */
+  absl::Status read();
+
+  /**
+   * Passes the secret to the module, if it is known.
+   */
+  void notify();
+
+  /**
+   * @return the serialized secret, which is empty until the secret is known.
+   */
+  const std::string& secret() const { return secret_; }
+
+private:
+  DynamicModuleNetworkFilterConfig& config_;
+  const uint64_t id_;
+  const Secret::GenericSecretConfigProviderSharedPtr provider_;
+  Api::Api& api_;
+  std::string secret_;
+  bool known_ = false;
+  Envoy::Common::CallbackHandlePtr update_handle_;
+};
+
+/**
+ * The configuration as the gRPC streams and timers of its threads see it. The configuration clears
+ * it at the start of its teardown: that waits for an event that a thread is delivering, and no
+ * event is delivered after.
+ */
+class ConfigThreadGuard {
+public:
+  explicit ConfigThreadGuard(DynamicModuleNetworkFilterConfig& config) : config_(&config) {}
+
+  /**
+   * Stops the delivery of events, once the one being delivered, if any, is.
+   */
+  void clear() {
+    absl::WriterMutexLock lock(mutex_);
+    config_ = nullptr;
+  }
+
+  /**
+   * Calls f with the configuration, unless it is cleared.
+   */
+  template <class F> void with(F&& f) {
+    absl::ReaderMutexLock lock(mutex_);
+    if (config_ != nullptr) {
+      f(*config_);
+    }
+  }
+
+private:
+  absl::Mutex mutex_;
+  DynamicModuleNetworkFilterConfig* config_ ABSL_GUARDED_BY(mutex_);
+};
+using ConfigThreadGuardSharedPtr = std::shared_ptr<ConfigThreadGuard>;
+
+/**
+ * The gRPC streams and timers of a configuration on one thread, which the thread-local slot of the
+ * configuration holds. Their events go to the module on the thread: at once, or from the event
+ * loop when the module is in a call into Envoy on the thread.
+ */
+class ConfigThreadState : public ThreadLocal::ThreadLocalObject {
+public:
+  ConfigThreadState(Event::Dispatcher& dispatcher, ConfigThreadGuardSharedPtr guard)
+      : dispatcher_(dispatcher), guard_(std::move(guard)) {}
+  ~ConfigThreadState() override;
+
+  /**
+   * A gRPC stream of the configuration. Its `live` flag is cleared once the module may no longer
+   * see its events: when the module resets it, or when it failed to start.
+   */
+  class Stream : public Grpc::RawAsyncStreamCallbacks, public Event::DeferredDeletable {
+  public:
+    Stream(ConfigThreadState& parent, uint64_t id) : parent_(parent), id_(id) {}
+
+    // Grpc::RawAsyncStreamCallbacks
+    void onCreateInitialMetadata(Http::RequestHeaderMap&) override {}
+    void onReceiveInitialMetadata(Http::ResponseHeaderMapPtr&&) override {}
+    bool onReceiveMessageRaw(Buffer::InstancePtr&& response) override;
+    void onReceiveTrailingMetadata(Http::ResponseTrailerMapPtr&&) override {}
+    void onRemoteClose(Grpc::Status::GrpcStatus status, const std::string& message) override;
+
+    ConfigThreadState& parent_;
+    const uint64_t id_;
+    const std::shared_ptr<bool> live_{std::make_shared<bool>(true)};
+    Grpc::RawAsyncClientSharedPtr client_;
+    Grpc::RawAsyncStream* stream_{};
+  };
+
+  /**
+   * Counts a call of the module into Envoy on the thread while it lives.
+   */
+  class ModuleCall {
+  public:
+    explicit ModuleCall(ConfigThreadState& state) : state_(state) { state_.module_calls_++; }
+    ~ModuleCall() { state_.module_calls_--; }
+
+  private:
+    ConfigThreadState& state_;
+  };
+
+  /**
+   * Delivers an event of a stream, or of no stream when `live` is null, to the configuration.
+   */
+  void deliver(std::shared_ptr<bool> live,
+               absl::AnyInvocable<void(DynamicModuleNetworkFilterConfig&)> event);
+
+  /**
+   * Takes a stream that is over out of the thread's streams, to be destroyed later: its client
+   * may be in the call that ended it.
+   */
+  void remove(uint64_t id);
+
+  Event::Dispatcher& dispatcher_;
+  const ConfigThreadGuardSharedPtr guard_;
+  absl::flat_hash_map<uint64_t, std::unique_ptr<Stream>> streams_;
+  absl::flat_hash_map<uint64_t, Event::TimerPtr> timers_;
+  uint32_t module_calls_{};
+};
 
 /**
  * A config to create network filters based on a dynamic module. This will be owned by multiple
@@ -71,17 +290,14 @@ public:
    * @param cluster_manager the cluster manager for async HTTP callouts.
    * @param stats_scope the stats scope for metrics.
    * @param main_thread_dispatcher the main thread dispatcher for scheduling events.
-   * @param load_shed_point_provider the provider of the load shed points the module can check, if
-   * any.
+   * @param overload_manager the overload manager whose load shed points and action states the
+   * module can check, if any.
    */
-  DynamicModuleNetworkFilterConfig(const absl::string_view filter_name,
-                                   const absl::string_view filter_config,
-                                   const absl::string_view metrics_namespace,
-                                   DynamicModulePtr dynamic_module,
-                                   Envoy::Upstream::ClusterManager& cluster_manager,
-                                   Stats::Scope& stats_scope,
-                                   Event::Dispatcher& main_thread_dispatcher,
-                                   OptRef<Server::LoadShedPointProvider> load_shed_point_provider);
+  DynamicModuleNetworkFilterConfig(
+      const absl::string_view filter_name, const absl::string_view filter_config,
+      const absl::string_view metrics_namespace, DynamicModulePtr dynamic_module,
+      Envoy::Upstream::ClusterManager& cluster_manager, Stats::Scope& stats_scope,
+      Event::Dispatcher& main_thread_dispatcher, OptRef<Server::OverloadManager> overload_manager);
 
   ~DynamicModuleNetworkFilterConfig();
 
@@ -117,6 +333,29 @@ public:
   // Optional: only modules that create timers need it.
   OnNetworkFilterTimerFiredType on_network_filter_timer_fired_ = nullptr;
 
+  // Optional: modules that don't subscribe to route configurations don't need to implement this.
+  OnNetworkFilterConfigRouteConfigurationType on_network_filter_config_route_configuration_ =
+      nullptr;
+  // Optional: modules that don't subscribe to generic secrets don't need to implement this.
+  OnNetworkFilterConfigGenericSecretType on_network_filter_config_generic_secret_ = nullptr;
+  // Optional: modules that don't use gRPC streams or timers of the configuration don't need to
+  // implement these.
+  OnNetworkFilterConfigGrpcStreamMessageType on_network_filter_config_grpc_stream_message_ =
+      nullptr;
+  OnNetworkFilterConfigGrpcStreamCloseType on_network_filter_config_grpc_stream_close_ = nullptr;
+  OnNetworkFilterConfigTimerType on_network_filter_config_timer_ = nullptr;
+  // Optional: modules that don't use upstream connections don't need to implement these.
+  OnNetworkFilterUpstreamReadyType on_network_filter_upstream_ready_ = nullptr;
+  OnNetworkFilterUpstreamFailureType on_network_filter_upstream_failure_ = nullptr;
+  OnNetworkFilterUpstreamDataType on_network_filter_upstream_data_ = nullptr;
+  OnNetworkFilterUpstreamCloseType on_network_filter_upstream_close_ = nullptr;
+  OnNetworkFilterUpstreamAboveWriteBufferHighWatermarkType
+      on_network_filter_upstream_above_write_buffer_high_watermark_ = nullptr;
+  OnNetworkFilterUpstreamBelowWriteBufferLowWatermarkType
+      on_network_filter_upstream_below_write_buffer_low_watermark_ = nullptr;
+  OnNetworkFilterDrainType on_network_filter_drain_ = nullptr;
+  OnNetworkFilterUpstreamStateDestroyType on_network_filter_upstream_state_destroy_ = nullptr;
+
   Envoy::Upstream::ClusterManager& cluster_manager_;
 
   // The main thread dispatcher for scheduling config-level events.
@@ -127,9 +366,9 @@ public:
   const DynamicModuleSchedulerTargetSharedPtr<DynamicModuleNetworkFilterConfig> scheduler_target_{
       std::make_shared<DynamicModuleSchedulerTarget<DynamicModuleNetworkFilterConfig>>()};
 
-  // The provider of the load shed points that the module can check. It is empty when the factory
-  // context of the filter bypasses the overload manager.
-  const OptRef<Server::LoadShedPointProvider> load_shed_point_provider_;
+  // The overload manager whose load shed points and action states the module can check. It is
+  // empty when the factory context of the filter bypasses the overload manager.
+  const OptRef<Server::OverloadManager> overload_manager_;
 
   // The access logs that the filters flush against the connection's stream info. The factory sets
   // them before the configuration is shared with the workers.
@@ -140,12 +379,74 @@ public:
   bool flush_access_log_on_start_ = false;
   // Generates the stream ID that the filters give a connection. The factory always sets it.
   OptRef<Random::RandomGenerator> random_generator_;
+  // With these, the filters charge the stats of clusters as the router does. The factory always
+  // sets them.
+  OptRef<Http::Context> http_context_;
+  // With this, the filters charge the gRPC stats of clusters as the gRPC filters do. The factory
+  // always sets it.
+  OptRef<Grpc::Context> grpc_context_;
+  OptRef<const LocalInfo::LocalInfo> local_info_;
+  // With these, the filters decide when to drain and close their connections as the HTTP
+  // connection manager does. The factory always sets them.
+  OptRef<Server::Configuration::ServerFactoryContext> server_context_;
+  OptRef<const Network::DrainDecision> drain_decision_;
+  envoy::config::core::v3::TrafficDirection direction_ = envoy::config::core::v3::UNSPECIFIED;
+
+  // The route configurations that the module asked for in its config_new, which the factory
+  // subscribes to with the listener's init manager.
+  struct RouteConfigurationRequest {
+    envoy::config::core::v3::ConfigSource config_source;
+    std::string route_config_name;
+    std::string stat_prefix;
+  };
+  std::vector<RouteConfigurationRequest> route_configuration_requests_;
+
+  // The tracing provider that the module asked for in its config_new. The factory gets its tracer
+  // from the tracer manager that the HTTP connection managers share.
+  std::optional<envoy::config::trace::v3::Tracing_Http> tracer_request_;
+  // The tracer that the filters report their spans to, if the module asked for one, and the
+  // manager that has it for the other filters and HTTP connection managers with the same provider.
+  Tracing::TracerManagerSharedPtr tracer_manager_;
+  Tracing::TracerSharedPtr tracer_;
+  std::vector<std::unique_ptr<RouteConfigurationSubscription>> route_configuration_subscriptions_;
+
+  // The init manager of the listener while the module creates its configuration, which waits for
+  // the secrets that the module subscribes to then. The factory sets it.
+  OptRef<Init::Manager> init_manager_;
+  // The gRPC streams and timers of the configuration on each thread, which the module's events
+  // reach through the guard. The factory allocates the slot when it has a server context.
+  const ConfigThreadGuardSharedPtr thread_guard_{std::make_shared<ConfigThreadGuard>(*this)};
+  ThreadLocal::TypedSlotPtr<ConfigThreadState> thread_slot_;
+  std::atomic<uint64_t> next_thread_object_id_{1};
+
+  /**
+   * The calling thread's gRPC streams and timers of the configuration, if it has threads.
+   */
+  OptRef<ConfigThreadState> threadState();
+
+  // The generic secrets that the module is subscribed to, by the IDs of the subscriptions.
+  absl::flat_hash_map<uint64_t, std::unique_ptr<GenericSecretSubscription>>
+      generic_secret_subscriptions_;
+  uint64_t next_generic_secret_subscription_id_ = 1;
+
+  /**
+   * Subscribes to a generic secret: a static one, or one over SDS. With an init manager, the
+   * manager waits for the first update of a secret that comes over SDS. Without one, Envoy starts
+   * to fetch the secret at once.
+   * @return the subscription, which the config owns, or why there is none.
+   */
+  absl::StatusOr<GenericSecretSubscription*> subscribeGenericSecret(
+      uint64_t id,
+      const envoy::extensions::transport_sockets::tls::v3::SdsSecretConfig& secret_config,
+      OptRef<Init::Manager> init_manager);
 
   // ----------------------------- Metrics Support -----------------------------
   // The shared registry holding all module-defined metrics.
   Extensions::DynamicModules::MetricRegistry& metrics() { return metrics_; }
   const Extensions::DynamicModules::MetricRegistry& metrics() const { return metrics_; }
 
+  // The server's scope, where the metrics the module defines with define_root_* are named.
+  const Stats::ScopeSharedPtr root_stats_scope_;
   // Owns the scope the registry references. Must precede metrics_ so it initializes first.
   const Stats::ScopeSharedPtr stats_scope_;
   // Shared metrics registry composed from stats_scope_.
@@ -161,8 +462,8 @@ private:
       const absl::string_view filter_name, const absl::string_view filter_config,
       const absl::string_view metrics_namespace, DynamicModulePtr dynamic_module,
       Envoy::Upstream::ClusterManager& cluster_manager, Stats::Scope& stats_scope,
-      Event::Dispatcher& main_thread_dispatcher,
-      OptRef<Server::LoadShedPointProvider> load_shed_point_provider);
+      Event::Dispatcher& main_thread_dispatcher, OptRef<Server::OverloadManager> overload_manager,
+      Server::Configuration::FactoryContext* factory_context);
 
   // The name of the filter passed in the constructor.
   const std::string filter_name_;
@@ -192,8 +493,11 @@ using DynamicModuleNetworkFilterConfigScheduler =
  * @param cluster_manager the cluster manager for async HTTP callouts.
  * @param stats_scope the stats scope for metrics.
  * @param main_thread_dispatcher the main thread dispatcher for scheduling events.
- * @param load_shed_point_provider the provider of the load shed points the module can check, if
- * any.
+ * @param overload_manager the overload manager whose load shed points and action states the module
+ * can check, if any.
+ * @param factory_context the context of the factory that creates the config, if any. With it, the
+ * module can subscribe to generic secrets, and the listener waits for those that it subscribes to
+ * while its config is created.
  * @return a shared pointer to the new config object or an error if the module could not be loaded.
  */
 absl::StatusOr<DynamicModuleNetworkFilterConfigSharedPtr> newDynamicModuleNetworkFilterConfig(
@@ -202,7 +506,8 @@ absl::StatusOr<DynamicModuleNetworkFilterConfigSharedPtr> newDynamicModuleNetwor
     Extensions::DynamicModules::DynamicModulePtr dynamic_module,
     Envoy::Upstream::ClusterManager& cluster_manager, Stats::Scope& stats_scope,
     Event::Dispatcher& main_thread_dispatcher,
-    OptRef<Server::LoadShedPointProvider> load_shed_point_provider = {});
+    OptRef<Server::OverloadManager> overload_manager = {},
+    Server::Configuration::FactoryContext* factory_context = nullptr);
 
 } // namespace NetworkFilters
 } // namespace DynamicModules
