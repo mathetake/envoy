@@ -109,6 +109,7 @@ envoy_cc_library(
     deps = [
         ":dynamic_modules_lib",
         "//envoy/local_info:local_info_interface",
+        "//envoy/network:address_interface",
         "//envoy/runtime:runtime_interface",
         "//envoy/server:factory_context_interface",
         "//envoy/server/overload:load_shed_point_interface",
@@ -116,6 +117,17 @@ envoy_cc_library(
         "//source/common/common:logger_lib",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/synchronization",
+    ],
+    alwayslink = True,
+)
+
+envoy_cc_library(
+    name = "span_abi_impl",
+    srcs = ["span_abi_impl.cc"],
+    deps = [
+        "//envoy/tracing:trace_driver_interface",
+        "//source/extensions/dynamic_modules/abi",
+        "@abseil-cpp//absl/strings",
     ],
     alwayslink = True,
 )

@@ -1,6 +1,7 @@
 #include <thread>
 
 #include "source/common/common/logger.h"
+#include "source/common/network/address_impl.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
 
 #include "test/mocks/server/overload_manager.h"
@@ -1295,6 +1296,17 @@ WEAK_STUB(NetworkFilterContinueReading,
 WEAK_STUB(NetworkFilterClose,
           envoy_dynamic_module_callback_network_filter_close(
               nullptr, envoy_dynamic_module_type_network_connection_close_type_FlushWrite))
+WEAK_STUB(NetworkFilterSetDelayedCloseTimeout,
+          envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(nullptr, 0))
+WEAK_STUB(NetworkFilterShouldDrainClose,
+          envoy_dynamic_module_callback_network_filter_should_drain_close(nullptr, 0.5))
+WEAK_STUB(NetworkFilterIsHealthCheckFailed,
+          envoy_dynamic_module_callback_network_filter_is_health_check_failed(nullptr))
+WEAK_STUB(NetworkFilterGetProactiveDrainDelay,
+          envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay(nullptr, 0, 0.5))
+WEAK_STUB(NetworkFilterGetOverloadActionState,
+          envoy_dynamic_module_callback_network_filter_get_overload_action_state(nullptr,
+                                                                                 {nullptr, 0}))
 WEAK_STUB(NetworkFilterDisableClose,
           envoy_dynamic_module_callback_network_filter_disable_close(nullptr, false))
 WEAK_STUB(NetworkFilterCloseWithDetails,
@@ -1342,6 +1354,34 @@ WEAK_STUB(NetworkFilterConfigSchedulerCommit,
 WEAK_STUB(NetworkFilterConfigGetLoadShedPoint,
           envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(nullptr,
                                                                                   {nullptr, 0}))
+WEAK_STUB(NetworkFilterConfigSubscribeRouteConfiguration,
+          envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration(
+              nullptr, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}))
+WEAK_STUB(NetworkFilterConfigSubscribeGenericSecret,
+          envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(nullptr,
+                                                                                       {nullptr, 0},
+                                                                                       nullptr))
+WEAK_STUB(NetworkFilterConfigUnsubscribeGenericSecret,
+          envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(nullptr,
+                                                                                         1))
+WEAK_STUB(NetworkFilterConfigSetTracer,
+          envoy_dynamic_module_callback_network_filter_config_set_tracer(nullptr, {nullptr, 0}))
+WEAK_STUB(NetworkFilterStartSpan,
+          envoy_dynamic_module_callback_network_filter_start_span(
+              nullptr, nullptr, 0, false, false, true,
+              envoy_dynamic_module_type_network_filter_trace_reason_Sampling, 0))
+WEAK_STUB(NetworkFilterGetTraceContextChangesSize,
+          envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size(nullptr))
+WEAK_STUB(NetworkFilterGetTraceContextChanges,
+          envoy_dynamic_module_callback_network_filter_get_trace_context_changes(nullptr, nullptr))
+WEAK_STUB(NetworkFilterSpanLog,
+          envoy_dynamic_module_callback_network_filter_span_log(nullptr, nullptr, 0, {nullptr, 0}))
+WEAK_STUB(NetworkFilterSpanSpawnChild,
+          envoy_dynamic_module_callback_network_filter_span_spawn_child(nullptr, nullptr, false,
+                                                                        false, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterSpanInjectContext,
+          envoy_dynamic_module_callback_network_filter_span_inject_context(nullptr, nullptr,
+                                                                           nullptr, 0, 0))
 WEAK_STUB(NetworkSetSocketOptionInt,
           envoy_dynamic_module_callback_network_set_socket_option_int(
               nullptr, 0, 0, envoy_dynamic_module_type_socket_option_state_Prebind, 0))
@@ -1407,12 +1447,24 @@ WEAK_STUB(NetworkFilterGetRequestedServerName,
 WEAK_STUB(NetworkFilterGetDirectRemoteAddress,
           envoy_dynamic_module_callback_network_filter_get_direct_remote_address(nullptr, nullptr,
                                                                                  nullptr))
+WEAK_STUB(NetworkFilterGetDirectLocalAddress,
+          envoy_dynamic_module_callback_network_filter_get_direct_local_address(nullptr, nullptr,
+                                                                                nullptr, nullptr))
+WEAK_STUB(NetworkFilterAddProxyProtocolConnectionState,
+          envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(nullptr))
 WEAK_STUB(NetworkFilterGetSslUriSans,
           envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans(nullptr, nullptr))
 WEAK_STUB(NetworkFilterGetSslDnsSans,
           envoy_dynamic_module_callback_network_filter_get_ssl_dns_sans(nullptr, nullptr))
 WEAK_STUB(NetworkFilterGetSslSubject,
           envoy_dynamic_module_callback_network_filter_get_ssl_subject(nullptr, nullptr))
+WEAK_STUB(NetworkFilterGetSslIssuer,
+          envoy_dynamic_module_callback_network_filter_get_ssl_issuer(nullptr, nullptr))
+WEAK_STUB(NetworkFilterGetSslPeerCertificateChain,
+          envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain(nullptr,
+                                                                                      nullptr))
+WEAK_STUB(NetworkFilterGetSslLocalUriSans,
+          envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans(nullptr, nullptr))
 WEAK_STUB(NetworkSetFilterStateBytes,
           envoy_dynamic_module_callback_network_set_filter_state_bytes(nullptr, {nullptr, 0},
                                                                        {nullptr, 0}))
@@ -1435,6 +1487,9 @@ WEAK_STUB(NetworkFilterGetClusterHostCount,
           envoy_dynamic_module_callback_network_filter_get_cluster_host_count(nullptr, {nullptr, 0},
                                                                               0, nullptr, nullptr,
                                                                               nullptr))
+WEAK_STUB(NetworkFilterGetClusterHttpOptions,
+          envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+              nullptr, {nullptr, 0}, envoy_dynamic_module_type_http_protocol_Http11, nullptr))
 WEAK_STUB(NetworkFilterGetUpstreamHostAddress,
           envoy_dynamic_module_callback_network_filter_get_upstream_host_address(nullptr, nullptr,
                                                                                  nullptr))
@@ -1739,6 +1794,10 @@ WEAK_STUB(NetworkFilterGetSslUriSansSize,
           envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans_size(nullptr))
 WEAK_STUB(NetworkFilterGetSslDnsSansSize,
           envoy_dynamic_module_callback_network_filter_get_ssl_dns_sans_size(nullptr))
+WEAK_STUB(NetworkFilterGetSslPeerCertificateChainSize,
+          envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size(nullptr))
+WEAK_STUB(NetworkFilterGetSslLocalUriSansSize,
+          envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size(nullptr))
 WEAK_STUB(NetworkFilterGetBufferLimit,
           envoy_dynamic_module_callback_network_filter_get_buffer_limit(nullptr))
 WEAK_STUB(NetworkFilterGetWorkerIndex,
@@ -1955,6 +2014,67 @@ WEAK_STUB(UdpListenerFilterConfigGetLoadShedPoint,
 WEAK_STUB(NetworkFilterHttpCallout,
           envoy_dynamic_module_callback_network_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                     nullptr, 0, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterUpstreamConnect,
+          envoy_dynamic_module_callback_network_filter_upstream_connect(nullptr, {nullptr, 0},
+                                                                        nullptr, nullptr, nullptr))
+WEAK_STUB(NetworkFilterWritePieces,
+          envoy_dynamic_module_callback_network_filter_write_pieces(nullptr, 0, nullptr, 0, nullptr,
+                                                                    nullptr, false))
+WEAK_STUB(NetworkFilterUpstreamRelease,
+          envoy_dynamic_module_callback_network_filter_upstream_release(nullptr, 0, nullptr))
+WEAK_STUB(NetworkFilterUpstreamTakeState,
+          envoy_dynamic_module_callback_network_filter_upstream_take_state(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamClose,
+          envoy_dynamic_module_callback_network_filter_upstream_close(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamReadDisable,
+          envoy_dynamic_module_callback_network_filter_upstream_read_disable(nullptr, 0, false))
+WEAK_STUB(NetworkFilterClusterChooseHost,
+          envoy_dynamic_module_callback_network_filter_cluster_choose_host(nullptr, {nullptr, 0},
+                                                                           nullptr, nullptr,
+                                                                           nullptr))
+WEAK_STUB(NetworkFilterUpstreamIsDraining,
+          envoy_dynamic_module_callback_network_filter_upstream_is_draining(nullptr, 0))
+WEAK_STUB(NetworkFilterUpstreamGetHost,
+          envoy_dynamic_module_callback_network_filter_upstream_get_host(nullptr, 0, nullptr,
+                                                                         nullptr, nullptr, nullptr))
+WEAK_STUB(NetworkFilterRetryPriorityNew,
+          envoy_dynamic_module_callback_network_filter_retry_priority_new(nullptr, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterRetryPriorityOnHostAttempted,
+          envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted(nullptr, 0,
+                                                                                        0))
+WEAK_STUB(NetworkFilterRetryPriorityDelete,
+          envoy_dynamic_module_callback_network_filter_retry_priority_delete(nullptr, 0))
+WEAK_STUB(NetworkFilterClusterResourceAcquire,
+          envoy_dynamic_module_callback_network_filter_cluster_resource_acquire(
+              nullptr, {nullptr, 0},
+              envoy_dynamic_module_type_network_filter_cluster_resource_Requests, false))
+WEAK_STUB(NetworkFilterGetNegotiatedProtocol,
+          envoy_dynamic_module_callback_network_filter_get_negotiated_protocol(nullptr, 0, nullptr))
+WEAK_STUB(NetworkFilterUpstreamGetLocalAddress,
+          envoy_dynamic_module_callback_network_filter_upstream_get_local_address(nullptr, 0,
+                                                                                  nullptr))
+WEAK_STUB(NetworkFilterUpstreamReportHost,
+          envoy_dynamic_module_callback_network_filter_upstream_report_host(
+              nullptr, 0,
+              envoy_dynamic_module_type_network_filter_upstream_host_report_LocalOriginTimeout, 0))
+WEAK_STUB(NetworkFilterClusterChargeResponse,
+          envoy_dynamic_module_callback_network_filter_cluster_charge_response(
+              nullptr, {nullptr, 0}, 0, {nullptr, 0}, false, false, {nullptr, 0}, {nullptr, 0},
+              {nullptr, 0}, 200, false, 1))
+WEAK_STUB(NetworkFilterClusterChargeGrpcStat,
+          envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat(
+              nullptr, {nullptr, 0},
+              envoy_dynamic_module_type_network_filter_cluster_grpc_protocol_Grpc, {nullptr, 0},
+              {nullptr, 0}, false,
+              envoy_dynamic_module_type_network_filter_cluster_grpc_stat_Success, {nullptr, 0}, 0))
+WEAK_STUB(NetworkFilterClusterIncrementCounter,
+          envoy_dynamic_module_callback_network_filter_cluster_increment_counter(nullptr,
+                                                                                 {nullptr, 0},
+                                                                                 {nullptr, 0}, 1))
+WEAK_STUB(NetworkFilterIncrementRouteStat,
+          envoy_dynamic_module_callback_network_filter_increment_route_stat(
+              nullptr, {nullptr, 0}, {nullptr, 0}, {nullptr, 0},
+              envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqTotal))
 WEAK_STUB(ListenerFilterHttpCallout,
           envoy_dynamic_module_callback_listener_filter_http_callout(nullptr, nullptr, {nullptr, 0},
                                                                      nullptr, 0, {nullptr, 0}, 0))
@@ -2545,6 +2665,11 @@ WEAK_STUB(HttpSpanGetTraceId,
           envoy_dynamic_module_callback_http_span_get_trace_id(nullptr, nullptr))
 WEAK_STUB(HttpSpanGetSpanId, envoy_dynamic_module_callback_http_span_get_span_id(nullptr, nullptr))
 WEAK_STUB(HttpSpanIsSampled, envoy_dynamic_module_callback_http_span_is_sampled(nullptr))
+WEAK_STUB(HttpSpanSetTypedTag,
+          envoy_dynamic_module_callback_http_span_set_typed_tag(
+              nullptr, {nullptr, 0}, {nullptr, 0}, envoy_dynamic_module_type_span_tag_type_String))
+WEAK_STUB(HttpSpanUseLocalDecision,
+          envoy_dynamic_module_callback_http_span_use_local_decision(nullptr))
 WEAK_STUB(HttpSpanSpawnChild,
           envoy_dynamic_module_callback_http_span_spawn_child(nullptr, nullptr, {nullptr, 0}))
 WEAK_STUB(HttpChildSpanFinish, envoy_dynamic_module_callback_http_child_span_finish(nullptr))

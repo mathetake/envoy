@@ -964,6 +964,38 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_get_local_info_node_address may be called by the dynamic module to
+ get the IP address of the server's node: the address that Envoy appends to x-forwarded-for for a
+ peer on the loopback and puts in the requests of its async clients.
+ NOTE: This function must be called on the main thread.
+
+ @param address_out is the output buffer where the address owned by Envoy will be stored, as text
+ without a port. It is empty if the node's address is not an IP address. It lives as long as the
+ server.
+ @return true if the address was read, false if called off the main thread or before the server
+ context was initialized.*/
+    pub fn envoy_dynamic_module_callback_get_local_info_node_address(
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_get_local_info_node_proto may be called by the dynamic module to
+ get the server's node as a serialized envoy.config.core.v3.Node, with all that Envoy fills in,
+ such as its user agent, extensions and locality, as Envoy's gRPC access loggers send it to
+ identify the server.
+ NOTE: This function must be called on the main thread.
+
+ @param node_out is the output buffer where the serialized node owned by Envoy will be stored. It
+ lives until the next call of this function.
+ @return true if the node was read, false if called off the main thread or before the server
+ context was initialized.*/
+    pub fn envoy_dynamic_module_callback_get_local_info_node_proto(
+        node_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_get_runtime_bool is called by the module to read a runtime value
  as a boolean.
 
@@ -4291,12 +4323,24 @@ unsafe extern "C" {
  Modules must not call finish on the active span as Envoy manages its lifecycle.*/
 pub type envoy_dynamic_module_type_span_envoy_ptr = *mut ::std::os::raw::c_void;
 /** envoy_dynamic_module_type_child_span_module_ptr is a pointer to a child span created by the
- module via envoy_dynamic_module_callback_http_span_spawn_child. Child spans are owned by the
+ module via envoy_dynamic_module_callback_http_span_spawn_child, or to a span a network filter
+ started with envoy_dynamic_module_callback_network_filter_start_span or
+ envoy_dynamic_module_callback_network_filter_span_spawn_child. Child spans are owned by the
  module and must be finished by calling envoy_dynamic_module_callback_http_child_span_finish.
 
  OWNERSHIP: The module is responsible for managing the lifetime. The span must be finished
  by calling envoy_dynamic_module_callback_http_child_span_finish when done.*/
 pub type envoy_dynamic_module_type_child_span_module_ptr = *mut ::std::os::raw::c_void;
+#[repr(u32)]
+/** envoy_dynamic_module_type_span_tag_type is the type that the value of a span's
+ tag is of. Tracers that only have tags of strings keep every value as the string it is given as.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_span_tag_type {
+    String = 0,
+    Int = 1,
+    Double = 2,
+    Bool = 3,
+}
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
     /** envoy_dynamic_module_callback_http_get_active_span retrieves the active tracing span for the
@@ -4455,6 +4499,35 @@ unsafe extern "C" {
  @param span is the pointer to the span (either active span or child span).
  @return true if the span is sampled, false otherwise.*/
     pub fn envoy_dynamic_module_callback_http_span_is_sampled(
+        span: envoy_dynamic_module_type_span_envoy_ptr,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_http_span_set_typed_tag sets a tag of the span whose value is of a
+ type, which tracers with typed attributes, such as OpenTelemetry, keep as that type, as Envoy's
+ custom tags with a value_type are kept.
+
+ @param span is the pointer to the span.
+ @param key is the name of the tag.
+ @param value is the value of the tag, as a string.
+ @param type is the type that the value is of.*/
+    pub fn envoy_dynamic_module_callback_http_span_set_typed_tag(
+        span: envoy_dynamic_module_type_span_envoy_ptr,
+        key: envoy_dynamic_module_type_module_buffer,
+        value: envoy_dynamic_module_type_module_buffer,
+        type_: envoy_dynamic_module_type_span_tag_type,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_http_span_use_local_decision returns whether the span follows the
+ tracing decision it was started with, instead of one that came with the trace context of the
+ request.
+
+ @param span is the pointer to the span.
+ @return true if the span follows the local decision, false otherwise.*/
+    pub fn envoy_dynamic_module_callback_http_span_use_local_decision(
         span: envoy_dynamic_module_type_span_envoy_ptr,
     ) -> bool;
 }
@@ -4753,6 +4826,42 @@ pub type envoy_dynamic_module_type_network_filter_envoy_ptr = *mut ::std::os::ra
  OWNERSHIP: The module is responsible for managing the lifetime of the pointer. The pointer can be
  released when envoy_dynamic_module_on_network_filter_destroy is called for the same pointer.*/
 pub type envoy_dynamic_module_type_network_filter_module_ptr = *const ::std::os::raw::c_void;
+/** envoy_dynamic_module_type_network_filter_upstream_state_module_ptr is a pointer to module state
+ left on an upstream connection when the module releases it with
+ envoy_dynamic_module_callback_network_filter_upstream_release, such as the state of a protocol
+ session that a later owner of the connection resumes.
+
+ OWNERSHIP: Envoy owns the state while it is on the connection, and passes it to
+ envoy_dynamic_module_on_network_filter_upstream_state_destroy if the connection is destroyed
+ with it. The module owns it again once it takes it back with
+ envoy_dynamic_module_callback_network_filter_upstream_take_state.*/
+pub type envoy_dynamic_module_type_network_filter_upstream_state_module_ptr = *mut ::std::os::raw::c_void;
+/** envoy_dynamic_module_type_network_slice is bytes Envoy read that the module took without a copy,
+ with envoy_dynamic_module_callback_network_filter_take_read_slices.
+
+ OWNERSHIP: the module holds the bytes, which stay at `data` and unchanged, until it gives them
+ back with envoy_dynamic_module_callback_network_slice_release and `handle`.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct envoy_dynamic_module_type_network_slice {
+    pub handle: *mut ::std::os::raw::c_void,
+    pub data: envoy_dynamic_module_type_envoy_buffer,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of envoy_dynamic_module_type_network_slice",
+    ][::std::mem::size_of::<envoy_dynamic_module_type_network_slice>() - 24usize];
+    [
+        "Alignment of envoy_dynamic_module_type_network_slice",
+    ][::std::mem::align_of::<envoy_dynamic_module_type_network_slice>() - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_slice::handle",
+    ][::std::mem::offset_of!(envoy_dynamic_module_type_network_slice, handle) - 0usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_slice::data",
+    ][::std::mem::offset_of!(envoy_dynamic_module_type_network_slice, data) - 8usize];
+};
 /** envoy_dynamic_module_type_network_filter_scheduler_module_ptr is a raw pointer to the
  DynamicModuleNetworkFilterScheduler class in Envoy.
 
@@ -4842,6 +4951,292 @@ pub enum envoy_dynamic_module_type_network_read_disable_status {
     StillReadDisabled = 1,
     TransitionedToReadEnabled = 2,
     TransitionedToReadDisabled = 3,
+}
+/** envoy_dynamic_module_type_network_filter_upstream_connect_options configures how an upstream
+ connection is obtained: how the load balancer picks the host, as the router's load balancer
+ context does for a request and its retries, and which of the cluster's connection pools is used.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct envoy_dynamic_module_type_network_filter_upstream_connect_options {
+    pub has_hash_key: bool,
+    pub hash_key: u64,
+    pub skipped_host_ids: *const u64,
+    pub skipped_host_ids_size: usize,
+    pub skip_canary_hosts: bool,
+    pub host_selection_retry_count: u32,
+    pub metadata_match: envoy_dynamic_module_type_module_buffer,
+    pub high_priority: bool,
+    pub request_metadata_match: envoy_dynamic_module_type_module_buffer,
+    pub override_host: envoy_dynamic_module_type_module_buffer,
+    pub override_host_strict: bool,
+    pub half_close: bool,
+    pub server_name: envoy_dynamic_module_type_module_buffer,
+    pub verify_san: envoy_dynamic_module_type_module_buffer,
+    pub alpn: envoy_dynamic_module_type_module_buffer,
+    pub retry_priority_id: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of envoy_dynamic_module_type_network_filter_upstream_connect_options",
+    ][::std::mem::size_of::<
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+    >() - 160usize];
+    [
+        "Alignment of envoy_dynamic_module_type_network_filter_upstream_connect_options",
+    ][::std::mem::align_of::<
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+    >() - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::has_hash_key",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, has_hash_key
+    ) - 0usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::hash_key",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, hash_key
+    ) - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skipped_host_ids",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        skipped_host_ids
+    ) - 16usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skipped_host_ids_size",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        skipped_host_ids_size
+    ) - 24usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::skip_canary_hosts",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        skip_canary_hosts
+    ) - 32usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::host_selection_retry_count",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        host_selection_retry_count
+    ) - 36usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::metadata_match",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, metadata_match
+    ) - 40usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::high_priority",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, high_priority
+    ) - 56usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::request_metadata_match",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        request_metadata_match
+    ) - 64usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::override_host",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, override_host
+    ) - 80usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::override_host_strict",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        override_host_strict
+    ) - 96usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::half_close",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, half_close
+    ) - 97usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::server_name",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, server_name
+    ) - 104usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::verify_san",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, verify_san
+    ) - 120usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::alpn",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options, alpn
+    ) - 136usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_upstream_connect_options::retry_priority_id",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        retry_priority_id
+    ) - 152usize];
+};
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_upstream_connect_result is the result of
+ envoy_dynamic_module_callback_network_filter_upstream_connect.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_upstream_connect_result {
+    Ready = 0,
+    Pending = 1,
+    ClusterNotFound = 2,
+    NoHealthyUpstream = 3,
+    Failed = 4,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_upstream_failure_reason is why the connection pool
+ could not provide an upstream connection.
+ This corresponds to `ConnectionPool::PoolFailureReason` in envoy/common/conn_pool.h.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_upstream_failure_reason {
+    Overflow = 0,
+    LocalConnectionFailure = 1,
+    RemoteConnectionFailure = 2,
+    Timeout = 3,
+    PendingTimeout = 4,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_upstream_host_report is what the module reports about
+ the host that an upstream connection goes to, as the router reports the results of its upstream
+ requests: a result for the host's outlier detection, a counter of the host's stats, or the
+ failure of its active health check.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_upstream_host_report {
+    LocalOriginTimeout = 0,
+    LocalOriginConnectFailed = 1,
+    LocalOriginConnectSuccess = 2,
+    LocalOriginConnectSuccessFinal = 3,
+    ExtOriginRequestFailed = 4,
+    ExtOriginRequestSuccess = 5,
+    ExtOriginRequestDegraded = 6,
+    RqSuccess = 7,
+    RqError = 8,
+    RqTimeout = 9,
+    HealthCheckFailed = 10,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_http_protocol is a version of HTTP. This corresponds to
+ `Http::Protocol` in envoy/http/protocol.h.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_http_protocol {
+    Http10 = 0,
+    Http11 = 1,
+    Http2 = 2,
+    Http3 = 3,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_cluster_resource is a resource of a cluster that its
+ circuit breakers limit.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_cluster_resource {
+    Requests = 0,
+    Retries = 1,
+}
+/** envoy_dynamic_module_type_network_filter_cluster_http_options is what the router reads of the
+ HTTP protocol options of a cluster for each request to it.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct envoy_dynamic_module_type_network_filter_cluster_http_options {
+    pub protocols: [envoy_dynamic_module_type_http_protocol; 4usize],
+    pub protocols_size: usize,
+    pub auto_sni: bool,
+    pub auto_san_validation: bool,
+    pub override_auto_sni_header: envoy_dynamic_module_type_envoy_buffer,
+    pub max_stream_duration_ms: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of envoy_dynamic_module_type_network_filter_cluster_http_options",
+    ][::std::mem::size_of::<
+        envoy_dynamic_module_type_network_filter_cluster_http_options,
+    >() - 56usize];
+    [
+        "Alignment of envoy_dynamic_module_type_network_filter_cluster_http_options",
+    ][::std::mem::align_of::<
+        envoy_dynamic_module_type_network_filter_cluster_http_options,
+    >() - 8usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::protocols",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options, protocols
+    ) - 0usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::protocols_size",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options, protocols_size
+    ) - 16usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::auto_sni",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options, auto_sni
+    ) - 24usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::auto_san_validation",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options,
+        auto_san_validation
+    ) - 25usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::override_auto_sni_header",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options,
+        override_auto_sni_header
+    ) - 32usize];
+    [
+        "Offset of field: envoy_dynamic_module_type_network_filter_cluster_http_options::max_stream_duration_ms",
+    ][::std::mem::offset_of!(
+        envoy_dynamic_module_type_network_filter_cluster_http_options,
+        max_stream_duration_ms
+    ) - 48usize];
+};
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_cluster_grpc_protocol is the protocol that the gRPC
+ stats of a cluster are kept by.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_cluster_grpc_protocol {
+    Grpc = 0,
+    GrpcWeb = 1,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_cluster_grpc_stat is one of the gRPC stats of a cluster
+ that the gRPC stats, gRPC-Web and gRPC HTTP/1.1 bridge filters charge.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_cluster_grpc_stat {
+    Status = 0,
+    Success = 1,
+    Failure = 2,
+    RequestMessageCount = 3,
+    ResponseMessageCount = 4,
+    UpstreamRqTime = 5,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_trace_reason is why a request is traced or not, as the
+ HTTP connection manager decides it for the tracer.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_trace_reason {
+    NotTraceable = 0,
+    HealthCheck = 1,
+    Sampling = 2,
+    ServiceForced = 3,
+    ClientForced = 4,
+}
+#[repr(u32)]
+/** envoy_dynamic_module_type_network_filter_route_stat is a counter of the stats of a virtual
+ cluster, under vhost.<virtual host>.vcluster.<virtual cluster>., and of a route, under
+ vhost.<virtual host>.route.<route stat_prefix>., that the router increments for its upstream
+ requests.*/
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum envoy_dynamic_module_type_network_filter_route_stat {
+    UpstreamRqTotal = 0,
+    UpstreamRqTimeout = 1,
+    UpstreamRqRetry = 2,
+    UpstreamRqRetrySuccess = 3,
+    UpstreamRqRetryOverflow = 4,
+    UpstreamRqRetryLimitExceeded = 5,
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
@@ -5057,6 +5452,100 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_config_route_configuration is called on the main thread
+ with each update of a route configuration that the module subscribed to with
+ envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration. Only a module
+ that subscribes needs to implement it.
+
+ @param filter_config_ptr is the pointer to the in-module network filter configuration.
+ @param route_config_name is the name of the route configuration, as the module subscribed to it.
+ @param route_configuration is the serialized envoy.config.route.v3.RouteConfiguration. It is
+ owned by Envoy and valid only during the call.
+ @param version is the version of the update, owned by Envoy and valid only during the call.
+ @return true to accept the update, or false to reject it. Envoy rejects the update to the
+ management server, and the module keeps the route configuration it had.*/
+    pub fn envoy_dynamic_module_on_network_filter_config_route_configuration(
+        filter_config_ptr: envoy_dynamic_module_type_network_filter_config_module_ptr,
+        route_config_name: envoy_dynamic_module_type_envoy_buffer,
+        route_configuration: envoy_dynamic_module_type_envoy_buffer,
+        version: envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_config_generic_secret is called on the main thread with
+ each update of a generic secret that the module subscribed to with
+ envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret, the first one of a
+ secret that was not known when the module subscribed included. Only a module that subscribes
+ needs to implement it.
+
+ @param filter_config_ptr is the pointer to the in-module network filter configuration.
+ @param subscription_id is the ID of the subscription, as
+ envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret returned it.
+ @param secret is the serialized envoy.extensions.transport_sockets.tls.v3.GenericSecret, with
+ each of its data sources read into inline_bytes. It is owned by Envoy and valid only during the
+ call.*/
+    pub fn envoy_dynamic_module_on_network_filter_config_generic_secret(
+        filter_config_ptr: envoy_dynamic_module_type_network_filter_config_module_ptr,
+        subscription_id: u64,
+        secret: envoy_dynamic_module_type_envoy_buffer,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_config_grpc_stream_message is called with each message of
+ a gRPC stream that the module started with
+ envoy_dynamic_module_callback_network_filter_config_start_grpc_stream, on the thread that
+ started it. It is never called during a call that the module makes into Envoy: an event that
+ happens then comes later, from the thread's event loop. Only a module that starts gRPC streams
+ of its configuration needs to implement it, together with
+ envoy_dynamic_module_on_network_filter_config_grpc_stream_close.
+
+ @param filter_config_ptr is the pointer to the in-module network filter configuration.
+ @param stream_id is the ID of the stream.
+ @param message is the serialized message, without the gRPC frame. It is owned by Envoy and valid
+ only during the call.*/
+    pub fn envoy_dynamic_module_on_network_filter_config_grpc_stream_message(
+        filter_config_ptr: envoy_dynamic_module_type_network_filter_config_module_ptr,
+        stream_id: u64,
+        message: envoy_dynamic_module_type_envoy_buffer,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_config_grpc_stream_close is called once a gRPC stream
+ that the module started with
+ envoy_dynamic_module_callback_network_filter_config_start_grpc_stream closes from the remote end,
+ fails or is reset by Envoy, on the thread that started it and never during a call that the module
+ makes into Envoy. The stream ID is no longer valid. It is not called for a stream that is left
+ when the configuration is destroyed.
+
+ @param filter_config_ptr is the pointer to the in-module network filter configuration.
+ @param stream_id is the ID of the stream.
+ @param grpc_status is the gRPC status of the stream, as Envoy's gRPC client reports it.
+ @param message is the gRPC status message. It is owned by Envoy and valid only during the call.*/
+    pub fn envoy_dynamic_module_on_network_filter_config_grpc_stream_close(
+        filter_config_ptr: envoy_dynamic_module_type_network_filter_config_module_ptr,
+        stream_id: u64,
+        grpc_status: u64,
+        message: envoy_dynamic_module_type_envoy_buffer,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_config_thread_timer_fired is called when a timer that
+ envoy_dynamic_module_callback_network_filter_config_thread_timer_new created fires, on the
+ thread that created it. Only a module that creates such timers needs to implement it.
+
+ @param filter_config_ptr is the pointer to the in-module network filter configuration.
+ @param timer_id is the ID of the timer.*/
+    pub fn envoy_dynamic_module_on_network_filter_config_thread_timer_fired(
+        filter_config_ptr: envoy_dynamic_module_type_network_filter_config_module_ptr,
+        timer_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_on_network_filter_above_write_buffer_high_watermark is called when the
  write buffer for the connection goes over its high watermark. This can be used to implement
  flow control by disabling reads when the write buffer is full.
@@ -5124,6 +5613,23 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_drain is called once when the connection is told that it
+ is being drained, as when its listener or filter chain drains. The connection stays open: the
+ module decides when to close it, for example with
+ envoy_dynamic_module_callback_network_filter_should_drain_close and
+ envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay. This can be called
+ before envoy_dynamic_module_on_network_filter_new_connection, so the module should only record
+ the drain or schedule work for later. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.*/
+    pub fn envoy_dynamic_module_on_network_filter_drain(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_on_network_filter_timer_fired is called when a timer created by
  envoy_dynamic_module_callback_network_filter_timer_new fires. It runs on the connection's worker
  thread, so it can safely touch the filter's state without synchronization.
@@ -5147,6 +5653,127 @@ unsafe extern "C" {
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
         timer_ptr: envoy_dynamic_module_type_network_filter_timer_module_ptr,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_ready is called when an upstream connection
+ requested by envoy_dynamic_module_callback_network_filter_upstream_connect, which returned
+ Pending, is ready. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID that envoy_dynamic_module_callback_network_filter_upstream_connect
+ returned.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_ready(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_failure is called when the connection pool fails
+ to provide an upstream connection requested by
+ envoy_dynamic_module_callback_network_filter_upstream_connect, which returned Pending. The
+ connection ID is no longer valid. Envoy calls it from a later callback on the same thread. This
+ hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID of the connection.
+ @param reason is why the connection pool failed.
+ @param transport_failure_reason describes a connection failure, for example "delayed connect
+ error: Connection refused". It is owned by Envoy, valid until the end of this hook, and may be
+ empty.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_failure(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+        reason: envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+        transport_failure_reason: envoy_dynamic_module_type_envoy_buffer,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_data is called when data is read from an
+ upstream connection. Envoy drains the data when the hook returns. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID of the connection.
+ @param chunks is the data read, owned by Envoy and valid until the end of this hook.
+ @param chunks_size is the number of chunks.
+ @param end_stream is true if the upstream half-closed the connection.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_data(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+        chunks: *mut envoy_dynamic_module_type_envoy_buffer,
+        chunks_size: usize,
+        end_stream: bool,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_close is called when an upstream connection
+ closes, unless the module closed or released it. The connection ID is no longer valid. Envoy
+ calls it from a later callback on the same thread. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID of the connection.
+ @param event is RemoteClose or LocalClose.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_close(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+        event: envoy_dynamic_module_type_network_connection_event,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_above_write_buffer_high_watermark is called when
+ the write buffer of a ready upstream connection goes over its high watermark, which can happen
+ while the module writes to it. The module can stop reading from the downstream connection until
+ envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark is called for
+ the connection. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID of the connection.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_above_write_buffer_high_watermark(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark is called when
+ the write buffer of a ready upstream connection that went over its high watermark drains below
+ its low watermark. This hook is optional.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param filter_module_ptr is the pointer to the in-module network filter.
+ @param connection_id is the ID of the connection.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        filter_module_ptr: envoy_dynamic_module_type_network_filter_module_ptr,
+        connection_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_on_network_filter_upstream_state_destroy is called when an upstream
+ connection is destroyed with state that the module left on it with
+ envoy_dynamic_module_callback_network_filter_upstream_release, which can be long after the
+ filter that left it is destroyed. The module must release the state. This hook is optional, but
+ without it the module cannot leave state.
+
+ @param state is the state that was attached to the connection.*/
+    pub fn envoy_dynamic_module_on_network_filter_upstream_state_destroy(
+        state: envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
     );
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
@@ -5360,6 +5987,40 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_take_read_slices is called by the module to take the
+ bytes read from a connection without copying them: the read buffer of the downstream connection,
+ which it leaves empty, or the data of an upstream connection during
+ envoy_dynamic_module_on_network_filter_upstream_data for it. Each chunk that the module was
+ given becomes a slice, in the same order and at the same address, so what the module was given
+ stays valid until it releases the slice with envoy_dynamic_module_callback_network_slice_release.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is 0 for the downstream connection, or the ID of the upstream connection
+ whose envoy_dynamic_module_on_network_filter_upstream_data hook is running.
+ @param slices_out is where the slices are stored.
+ @param slices_capacity is how many slices fit in slices_out. Chunks that do not fit stay for
+ another call.
+ @return the number of slices stored: 0 if there is nothing to take, such as for an upstream
+ connection outside of its hook.*/
+    pub fn envoy_dynamic_module_callback_network_filter_take_read_slices(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        slices_out: *mut envoy_dynamic_module_type_network_slice,
+        slices_capacity: usize,
+    ) -> usize;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_slice_release gives back a slice the module took. It is
+ called once for each slice, on the worker thread, possibly after the filter is gone.
+
+ @param handle is the handle of the slice.*/
+    pub fn envoy_dynamic_module_callback_network_slice_release(
+        handle: *mut ::std::os::raw::c_void,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_drain_write_buffer is called by the module to drain
  bytes from the beginning of the write buffer.
 
@@ -5469,6 +6130,52 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_write_pieces is called by the module to write the
+ pieces of some data, one after the other, to the downstream connection, through the filters after
+ this one as envoy_dynamic_module_callback_network_filter_inject_write_data does, or to a ready
+ upstream connection.
+
+ If `release` is null, Envoy copies every piece and the read is left as it is. Otherwise Envoy
+ copies only what it has to. A piece that lies in the data being read, the downstream read buffer
+ during envoy_dynamic_module_on_network_filter_read or the chunks of
+ envoy_dynamic_module_on_network_filter_upstream_data during that hook, moves out of the read into
+ the write, as Envoy moves its own buffers, after what comes before it is drained. The read keeps
+ what comes after the last piece in it; the module must not refer to what came before it once the
+ call returns. Envoy refers to any other piece, the module's memory, until the connection has
+ written it, then calls `release` with `release_ctx`, once, on the worker thread, possibly after
+ the connection or the filter is gone: that memory must stay valid and unchanged until then, and
+ `release` must not call back into Envoy. A piece shorter than 512 bytes is copied either way, as
+ Envoy's buffers copy a short slice that moves into them, so it goes out with the bytes next to
+ it.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is 0 for the downstream connection, or the ID of a ready upstream
+ connection.
+ @param data is the pieces of the data to write. Empty pieces are skipped. With a `release`, a
+ piece in the read lies in one of its chunks, after the pieces in the read before it.
+ @param data_length is the number of pieces in `data`.
+ @param release is called with `release_ctx` when Envoy no longer needs the module's pieces, or
+ before the call returns if it refers to none. Null to have Envoy copy every piece.
+ @param release_ctx is the argument of `release`.
+ @param end_stream is true to end the stream after the data, which half closes an upstream
+ connection. With it, all the pieces may be empty.
+ @return true if the data was taken. False if the connection cannot be written, a piece in the
+ read is out of place, or there is nothing to write and the stream does not end: nothing changed,
+ `release` is not called and the memory stays the module's.*/
+    pub fn envoy_dynamic_module_callback_network_filter_write_pieces(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        data: *mut envoy_dynamic_module_type_module_buffer,
+        data_length: usize,
+        release: ::std::option::Option<
+            unsafe extern "C" fn(release_ctx: *mut ::std::os::raw::c_void),
+        >,
+        release_ctx: *mut ::std::os::raw::c_void,
+        end_stream: bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_continue_reading is called by the module to
  continue reading after returning StopIteration from onNewConnection or onData.
 
@@ -5488,6 +6195,92 @@ unsafe extern "C" {
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         close_type: envoy_dynamic_module_type_network_connection_close_type,
     );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout is called by the module to
+ set how long a close with FlushWriteAndDelay waits, after the pending data is written, for the
+ peer to close the connection first. This is what the HTTP connection manager sets from its
+ delayed_close_timeout. Zero, the default, makes FlushWriteAndDelay the same as FlushWrite.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param timeout_milliseconds is the delayed close timeout in milliseconds.*/
+    pub fn envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        timeout_milliseconds: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_should_drain_close is called by the module to learn
+ whether the connection should be drained and closed now, as the HTTP connection manager asks for
+ each response. It is true while the server fails health checks if the listener's drain type is
+ DEFAULT. Once the connection is being drained (see envoy_dynamic_module_on_network_filter_drain),
+ it is true under the immediate drain strategy, and under the gradual one with a probability that
+ grows from zero to one over the first ramp_factor of the drain time. When the
+ envoy.reloadable_features.use_connection_event_drain runtime feature is off, it is the drain
+ decision of the listener, which for an inbound listener also drains while only inbound listeners
+ drain.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param ramp_factor is the fraction of the drain time, in [0, 1], over which the probability
+ grows.
+ @return true if the connection should be drained and closed.*/
+    pub fn envoy_dynamic_module_callback_network_filter_should_drain_close(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        ramp_factor: f64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_is_health_check_failed is called by the module to
+ learn whether the server fails its health checks: after POST /healthcheck/fail on the admin
+ interface, until POST /healthcheck/ok. It is what the health check HTTP filter answers health
+ checks by.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @return true if the server fails its health checks.*/
+    pub fn envoy_dynamic_module_callback_network_filter_is_health_check_failed(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay is called by the module
+ to learn how long from now to wait before draining a connection that is being drained, if
+ nothing drained it before. The delay is picked at random so that the connections of a draining
+ listener drain over the window from window_start_factor of the drain time to grace_period_ms
+ before its end. It is zero when the connection is not being drained, when it was told after the
+ window opened, when the window is empty, and when the
+ envoy.reloadable_features.use_connection_event_drain runtime feature is off.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param grace_period_milliseconds is the time the module needs to drain the connection.
+ @param window_start_factor is the fraction of the drain time, in [0, 1], before which the
+ connection is not drained.
+ @return the delay in milliseconds, or zero.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        grace_period_milliseconds: u64,
+        window_start_factor: f64,
+    ) -> u64;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_overload_action_state is called by the module
+ to get the state of an overload action of the overload manager on the thread of the filter, as
+ the HTTP connection manager reads envoy.overload_actions.stop_accepting_requests and
+ envoy.overload_actions.disable_http_keepalive for each request.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param name is the name of the overload action.
+ @return the state of the action, from 0 when it is inactive to 1 when it is saturated. It is 0
+ for an action that the overload manager does not have, and when the listener of the filter
+ bypasses the overload manager.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        name: envoy_dynamic_module_type_module_buffer,
+    ) -> f64;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
@@ -5597,6 +6390,38 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_direct_local_address is called by the module
+ to get the local address the connection was accepted on, before a listener filter such as the
+ PROXY protocol or original destination filter restored another, and whether one did.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param address_out is the output buffer where the address owned by Envoy will be stored.
+ @param port_out is the output pointer to the port number.
+ @param restored_out is where it is stored whether a listener filter restored the connection's
+ local address, even when the address is not an IP address.
+ @return true if the address was found and is an IP address, false otherwise.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+        port_out: *mut u32,
+        restored_out: *mut bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state is called by
+ the module to store the connection's remote and local addresses in its filter state as the
+ PROXY protocol data of the connection, which an upstream PROXY protocol transport socket sends,
+ as the HTTP connection manager does with add_proxy_protocol_connection_state.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @return true if the data was stored, false if the filter state already had it.*/
+    pub fn envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans_size is called by the module to
  get the count of URI Subject Alternative Names from the peer certificate.
 
@@ -5658,6 +6483,69 @@ unsafe extern "C" {
     pub fn envoy_dynamic_module_callback_network_filter_get_ssl_subject(
         filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
         result_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_ssl_issuer is called by the module to get
+ the issuer of the peer certificate.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param result_out is the output buffer where the issuer owned by Envoy will be stored.
+ @return true if SSL is available, false otherwise.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_ssl_issuer(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        result_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size is called by
+ the module to get the count of certificates in the peer certificate chain.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @return the count of certificates, or 0 if SSL is not available.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+    ) -> usize;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain is called by the
+ module to get the PEM encoded certificates of the peer certificate chain, the peer certificate
+ first. The module should first call get_ssl_peer_certificate_chain_size to get the count and
+ allocate the array.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param certs_out is a pre-allocated array owned by the module where Envoy will populate the
+   certificates. The module must allocate this array with at least the size returned by
+   get_ssl_peer_certificate_chain_size.
+ @return true if the certificates were populated successfully, false if SSL is not available.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        certs_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size is called by the
+ module to get the count of URI Subject Alternative Names from the local certificate.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @return the count of URI SANs, or 0 if SSL is not available.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+    ) -> usize;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans is called by the module to
+ get the URI Subject Alternative Names from the local certificate. The module should first call
+ get_ssl_local_uri_sans_size to get the count and allocate the array.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param sans_out is a pre-allocated array owned by the module where Envoy will populate the SANs.
+   The module must allocate this array with at least the size returned by
+   get_ssl_local_uri_sans_size.
+ @return true if the SANs were populated successfully, false if SSL is not available.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        sans_out: *mut envoy_dynamic_module_type_envoy_buffer,
     ) -> bool;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
@@ -5928,6 +6816,455 @@ unsafe extern "C" {
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_connect is called by the module to get a
+ connection to a host of the cluster from the cluster's TCP connection pool. The connection may
+ be a new one or one that was released to the pool for reuse. The filter owns the connection
+ until the module closes or releases it, or the filter is destroyed, which closes it.
+
+ The load balancer picks the host with the downstream connection of the filter and the options,
+ if any.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param options configures how the connection is obtained, or null for the defaults. See
+ envoy_dynamic_module_type_network_filter_upstream_connect_options.
+ @param connection_id_out is where the ID of the connection is stored when the result is Ready or
+ Pending. The ID is unique within the filter.
+ @param failure_reason_out is where the reason is stored when the result is Failed.
+ @return the result. See envoy_dynamic_module_type_network_filter_upstream_connect_result.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_connect(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        options: *const envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        connection_id_out: *mut u64,
+        failure_reason_out: *mut envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+    ) -> envoy_dynamic_module_type_network_filter_upstream_connect_result;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_choose_host is called by the module to have
+ the cluster's load balancer pick a host with the downstream connection and options, as
+ envoy_dynamic_module_callback_network_filter_upstream_connect does, without connecting. The
+ router picks a host this way for each request, so a module that shares an upstream connection
+ between requests can tell which connection's host the request goes to.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param options are the options of envoy_dynamic_module_callback_network_filter_upstream_connect
+ that the load balancer reads, or null for the defaults.
+ @param host_id_out is where the ID of the host is stored, as
+ envoy_dynamic_module_callback_network_filter_upstream_get_host gives it.
+ @param address_out is where the address of the host is stored, such as 10.0.0.1:80. It is owned
+ by Envoy and valid until the next call.
+ @return true if a host was picked, false if the cluster is unknown, has no host to pick, or its
+ load balancer picks asynchronously.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_choose_host(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        options: *const envoy_dynamic_module_type_network_filter_upstream_connect_options,
+        host_id_out: *mut u64,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_resource_acquire is called by the module to
+ take one unit of a resource of a cluster that the cluster's circuit breakers limit, as Envoy's
+ HTTP connection pools take one of `max_requests` for each stream they start and its router one of
+ `max_retries` for each retry. Taking it is a few atomic operations and can be called on any
+ worker thread. The unit is held until
+ envoy_dynamic_module_callback_network_filter_cluster_resource_release is called with the
+ returned handle, which may be after the filter is gone.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param resource is the resource. See envoy_dynamic_module_type_network_filter_cluster_resource.
+ @param high_priority selects the high priority circuit breaker instead of the default one.
+ @return a handle to give back, or null if the cluster is unknown, the resource is not one of
+ envoy_dynamic_module_type_network_filter_cluster_resource or the circuit breaker is open, in
+ which case nothing was taken. For Requests, the cluster's `upstream_rq_active_overflow` and
+ `upstream_rq_pending_overflow` stats are then incremented, as the pools do; for Retries, its
+ `upstream_rq_retry_overflow` is left to the module.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_resource_acquire(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        resource: envoy_dynamic_module_type_network_filter_cluster_resource,
+        high_priority: bool,
+    ) -> *mut ::std::os::raw::c_void;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_resource_release gives back what
+ envoy_dynamic_module_callback_network_filter_cluster_resource_acquire took. It can be called on
+ any thread, once for each handle.
+
+ @param handle is the handle that acquire returned.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_resource_release(
+        handle: *mut ::std::os::raw::c_void,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_release is called by the module to return a
+ ready upstream connection to the connection pool, which may hand it to a later
+ envoy_dynamic_module_callback_network_filter_upstream_connect. The module must only release a
+ connection that is idle, with nothing more to read or write. The connection ID is no longer
+ valid, and no hook is called for it again.
+
+ The module can leave state on the connection, which stays with it in the pool, so that the filter
+ that gets the connection next can take it back with
+ envoy_dynamic_module_callback_network_filter_upstream_take_state, as a protocol session that
+ outlives one exchange does. A connection destroyed with the state on it passes it to
+ envoy_dynamic_module_on_network_filter_upstream_state_destroy.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param state is the state to leave on the connection, or null for none. Envoy owns it once the
+ connection is released.
+ @return true if the connection was released, false if it is not ready or unknown, or there is
+ state to leave and the connection has state already or the module has no
+ envoy_dynamic_module_on_network_filter_upstream_state_destroy. The module keeps the connection
+ and the state then.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_release(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        state: envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_take_state is called by the module to
+ detach the state that the module left on a ready upstream connection when it released it,
+ possibly from another filter. The module owns the state again.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @return the state, or null if the connection is not ready or unknown, or has no state that the
+ module attached.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_take_state(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+    ) -> envoy_dynamic_module_type_network_filter_upstream_state_module_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_close is called by the module to close a
+ ready upstream connection without flushing, or to cancel a pending one. The connection ID is no
+ longer valid, and no hook is called for it again.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @return true if the connection was closed or cancelled, false if it is unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_close(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_read_disable is called by the module to
+ disable or enable reading from a ready upstream connection. Calls nest: each disable needs a
+ matching enable.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param disable is true to disable reading, false to enable it.
+ @return true if the call was applied, false if the connection is not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        disable: bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_is_draining is called by the module to
+ learn whether the pool started draining a ready upstream connection, for example when its
+ max_connection_duration passed or its host went away. A draining connection is closed once it
+ is released, so the module should not start new streams on it.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @return true if the connection is draining, false if it is not, not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_is_draining(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_get_host is called by the module to get
+ the host that a ready or pending upstream connection goes to. The load balancer picks the host
+ when the module asks for the connection.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param address_out is where the address of the host is stored as Envoy formats it, such as
+ 10.0.0.1:80 or [::1]:80. The buffer is owned by Envoy and valid while the connection is.
+ @param hostname_out is where the hostname of the host is stored, empty if it has none. The
+ buffer is owned by Envoy and valid while the connection is.
+ @param host_id_out is where an ID of the host is stored, which is unique among the hosts that
+ exist, for envoy_dynamic_module_type_network_filter_upstream_connect_options.
+ @param tls_out is where it is stored whether the host takes connections over TLS: whether the
+ transport socket factory of the host has an SSL context. The router goes by the same to set the
+ :scheme of a request for the HTTP connection manager's
+ scheme_header_transformation.match_upstream.
+ @return true if the host was stored, false if the connection is unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+        hostname_out: *mut envoy_dynamic_module_type_envoy_buffer,
+        host_id_out: *mut u64,
+        tls_out: *mut bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_retry_priority_new is called by the module to
+ create the retry priority of a request that it may retry, which is what a route's
+ retry_policy.retry_priority configures, such as envoy.retry_priorities.previous_priorities. The
+ module tells it of the hosts the request is sent to, and gives its ID with the options of the
+ connections it asks for for the retries of the request. The retry priority lives until the
+ module deletes it or the filter is destroyed.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param config is a serialized envoy.config.route.v3.RetryPolicy.RetryPriority.
+ @param max_retries is the most retries of the request, as the retry policy's num_retries.
+ @return the ID of the retry priority, or 0 if the config does not parse, names no extension
+ that Envoy has, or is not valid for the extension.*/
+    pub fn envoy_dynamic_module_callback_network_filter_retry_priority_new(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        config: envoy_dynamic_module_type_module_buffer,
+        max_retries: u32,
+    ) -> u64;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted is called by the
+ module to tell a retry priority that its request is sent to the host of a ready or pending
+ upstream connection, as the router tells the retry state of a request of each host the request
+ or a retry of it goes to.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param retry_priority_id is the ID of the retry priority.
+ @param connection_id is the ID of the connection.
+ @return true if the retry priority was told, false if it or the connection is unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        retry_priority_id: u64,
+        connection_id: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_retry_priority_delete is called by the module to
+ delete a retry priority, once the request it is for is over.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param retry_priority_id is the ID of the retry priority. An unknown ID does nothing.*/
+    pub fn envoy_dynamic_module_callback_network_filter_retry_priority_delete(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        retry_priority_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_get_local_address is called by the module
+ to get the local address of a ready upstream connection.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param address_out is where the address is stored as Envoy formats it, such as 10.0.0.1:5000.
+ The buffer is owned by Envoy and valid while the connection is.
+ @return true if the address was stored, false if the connection is not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        address_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_negotiated_protocol is called by the module to
+ get the application protocol that the TLS handshake of a connection negotiated, such as `h2` or
+ `http/1.1`.
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of a ready upstream connection, or 0 for the downstream
+ connection.
+ @param protocol_out is where the protocol is stored. The buffer is owned by Envoy and valid until
+ the next call of this callback.
+ @return true if a protocol was negotiated, false if none was, the connection is not TLS, or it is
+ not ready or unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_negotiated_protocol(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        protocol_out: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_upstream_report_host is called by the module to
+ report about the host that an upstream connection goes to, as the router does for its upstream
+ requests. The connection can be ready or pending. During
+ envoy_dynamic_module_on_network_filter_upstream_failure or
+ envoy_dynamic_module_on_network_filter_upstream_close, the module can also report about the
+ connection that the hook is called for. The connection pool reports nothing itself.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param connection_id is the ID of the connection.
+ @param report is what to report. See
+ envoy_dynamic_module_type_network_filter_upstream_host_report.
+ @param http_status is, for a result for outlier detection, the HTTP status of the result, such
+ as the status of the response or 504 for a timeout, or 0 for none. Outlier detection counts a
+ result without one as the status it maps the result to, unless the cluster's outlier detection
+ sets split_external_local_origin_errors and the result is of local origin. It is ignored for the
+ other reports.
+ @return true if the report was made, false if the connection or its host is unknown or the
+ report is not one of envoy_dynamic_module_type_network_filter_upstream_host_report.*/
+    pub fn envoy_dynamic_module_callback_network_filter_upstream_report_host(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        connection_id: u64,
+        report: envoy_dynamic_module_type_network_filter_upstream_host_report,
+        http_status: u32,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_charge_response is called by the module to
+ charge a response, or the local reply that stands for it, to the stats of a cluster as the router
+ does. Envoy's HTTP code stats charge them, so they are named and tagged as the router's are:
+
+ - For the status: upstream_rq_completed, upstream_rq_<class>xx and upstream_rq_<code> under
+   cluster.<name>.<prefix>, under its canary., internal. or external. and
+   zone.<local zone>.<host zone>., and in the server's scope under
+   vhost.<virtual host>.vcluster.<virtual cluster>. and vhost.<virtual host>.route.<route>..
+ - For the time from the end of the request to the end of the response: the upstream_rq_time
+   histograms under the same names.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param connection_id is the ID of the upstream connection that the response came on, or 0 for
+ none. When the host of the connection is known, as for
+ envoy_dynamic_module_callback_network_filter_upstream_report_host, a canary host makes the
+ response a canary's, and the zone of the host names the zone stats.
+ @param prefix is the prefix of the stats in the cluster's scope, such as the value of
+ x-envoy-upstream-alt-stat-name, or empty for none.
+ @param upstream_canary is whether the response came from a canary, as
+ x-envoy-upstream-canary: true says.
+ @param internal_request is whether the request is internal, as x-envoy-internal: true says.
+ @param virtual_host_name is the name of the virtual host of the route, or empty for none.
+ @param virtual_cluster_name is the name of the virtual cluster of the request, or empty for none.
+ @param route_stat_prefix is the stat_prefix of the route, or empty for none.
+ @param response_code is the status of the response, or 0 to charge no status.
+ @param exclude_http_code_stats is whether to leave out upstream_rq_<class>xx and
+ upstream_rq_<code> directly under the prefix, as the router does for gRPC requests when
+ suppress_grpc_request_failure_code_stats is set.
+ @param response_time_ms is the time in milliseconds, or UINT64_MAX to record no time.
+ @return true if the stats were charged, false if the cluster is unknown.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_charge_response(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        connection_id: u64,
+        prefix: envoy_dynamic_module_type_module_buffer,
+        upstream_canary: bool,
+        internal_request: bool,
+        virtual_host_name: envoy_dynamic_module_type_module_buffer,
+        virtual_cluster_name: envoy_dynamic_module_type_module_buffer,
+        route_stat_prefix: envoy_dynamic_module_type_module_buffer,
+        response_code: u32,
+        exclude_http_code_stats: bool,
+        response_time_ms: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat is called by the module to
+ charge one of the gRPC stats of a cluster as the gRPC stats, gRPC-Web and gRPC HTTP/1.1 bridge
+ filters do: under cluster.<name>.grpc.<service>.<method>. or
+ cluster.<name>.grpc-web.<service>.<method>., or directly under cluster.<name>.grpc. or
+ cluster.<name>.grpc-web. without a service and a method. Envoy's gRPC context charges them, so
+ they are named and tagged as those filters' are.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param protocol is the protocol the stats are kept by. See
+ envoy_dynamic_module_type_network_filter_cluster_grpc_protocol.
+ @param service is the name of the gRPC service, or empty for the stats that are not kept by
+ service and method.
+ @param method is the name of the gRPC method, which is empty if and only if service is.
+ @param configured_names is whether the service and the method come from the configuration of the
+ module instead of from a request. Envoy keeps such names in its symbol table for good, as the
+ gRPC stats filter does for the methods of its allowlist, so this must only be true for names
+ that are bounded in number.
+ @param stat is the stat. See envoy_dynamic_module_type_network_filter_cluster_grpc_stat.
+ @param grpc_status is the value of grpc-status for
+ envoy_dynamic_module_type_network_filter_cluster_grpc_stat_Status, and is not used otherwise.
+ @param value is what is added to request_message_count or response_message_count, or the
+ milliseconds recorded in upstream_rq_time, and is not used otherwise.
+ @return true if the stat was charged, false if the cluster is unknown, the protocol or the stat
+ is not one of its enum or is not kept for the protocol, or only one of service and method is
+ empty.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        protocol: envoy_dynamic_module_type_network_filter_cluster_grpc_protocol,
+        service: envoy_dynamic_module_type_module_buffer,
+        method: envoy_dynamic_module_type_module_buffer,
+        configured_names: bool,
+        stat: envoy_dynamic_module_type_network_filter_cluster_grpc_stat,
+        grpc_status: envoy_dynamic_module_type_module_buffer,
+        value: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_cluster_increment_counter is called by the module to
+ add to a counter in the stats scope of a cluster by the counter's name in the scope: for the name
+ ext_authz.denied it is cluster.<cluster_name>.ext_authz.denied. These are the stats that filters
+ such as the external authorization and rate limit filters keep by upstream cluster, and the
+ counters the router charges by name: those of the cluster's traffic stats, such as
+ upstream_rq_retry, and the code stats of a retried response under retry., such as
+ retry.upstream_rq_503. The counter is created when it is first added to, and its tags are
+ extracted from its name.
+
+ Envoy keeps the name in its symbol table for as long as the counter lives, as those filters do
+ with theirs, so the name must be one of a bounded number, such as those that follow from the
+ configuration of the module, and never one that a request can choose.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster.
+ @param name is the name of the counter in the cluster's stats scope.
+ @param value is what is added to the counter.
+ @return true if the counter was added to, false if the cluster is unknown or the name is empty.*/
+    pub fn envoy_dynamic_module_callback_network_filter_cluster_increment_counter(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        name: envoy_dynamic_module_type_module_buffer,
+        value: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_increment_route_stat is called by the module to
+ increment a counter of a virtual cluster and of a route as the router does: the one under
+ vhost.<virtual_host_name>.vcluster.<virtual_cluster_name>. if virtual_cluster_name is not empty,
+ and the one under vhost.<virtual_host_name>.route.<route_stat_prefix>. if route_stat_prefix is
+ not empty, both in the server's scope with the router's tags.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param virtual_host_name is the name of the virtual host of the route.
+ @param virtual_cluster_name is the name of the virtual cluster of the request, or empty for none.
+ The router uses "other" for a request that matches none of the virtual clusters of a virtual
+ host that has some.
+ @param route_stat_prefix is the stat_prefix of the route, or empty for none.
+ @param stat is the counter to increment.
+ @return true if the counters were incremented, false if the stat is invalid.*/
+    pub fn envoy_dynamic_module_callback_network_filter_increment_route_stat(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        virtual_host_name: envoy_dynamic_module_type_module_buffer,
+        virtual_cluster_name: envoy_dynamic_module_type_module_buffer,
+        route_stat_prefix: envoy_dynamic_module_type_module_buffer,
+        stat: envoy_dynamic_module_type_network_filter_route_stat,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
     /** envoy_dynamic_module_callback_network_filter_config_define_counter is called by the module
  during initialization to create a new Stats::Counter with the given name.
 
@@ -6169,6 +7506,26 @@ unsafe extern "C" {
         total_count: *mut usize,
         healthy_count: *mut usize,
         degraded_count: *mut usize,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_cluster_http_options is called by the module to
+ get what the router reads of the HTTP protocol options of a cluster for each request to it. See
+ envoy_dynamic_module_type_network_filter_cluster_http_options.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param cluster_name is the name of the cluster to query owned by the module.
+ @param downstream_protocol is the version of the downstream request, which a cluster that uses
+ the downstream protocol picks.
+ @param options_out is where the options are stored.
+ @return true if the options were retrieved, false if the cluster is not found or
+ downstream_protocol is not one of envoy_dynamic_module_type_http_protocol.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        cluster_name: envoy_dynamic_module_type_module_buffer,
+        downstream_protocol: envoy_dynamic_module_type_http_protocol,
+        options_out: *mut envoy_dynamic_module_type_network_filter_cluster_http_options,
     ) -> bool;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
@@ -6955,6 +8312,327 @@ unsafe extern "C" {
         filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
         name: envoy_dynamic_module_type_module_buffer,
     ) -> envoy_dynamic_module_type_load_shed_point_envoy_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration is called by
+ the module in envoy_dynamic_module_on_network_filter_config_new to subscribe to a route
+ configuration over RDS. Its updates come to
+ envoy_dynamic_module_on_network_filter_config_route_configuration on the main thread. As with
+ the HTTP connection manager's RDS, the listener does not take connections until the first update
+ of the route configuration, or the subscription's failure.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param config_source is the serialized envoy.config.core.v3.ConfigSource to fetch from.
+ @param route_config_name is the name of the route configuration.
+ @param stat_prefix is the prefix of the subscription's stats, which go under
+ ``<stat_prefix>rds.<route_config_name>.``.
+ @return true if the subscription is requested, or false if config_source is malformed, the
+ module does not implement envoy_dynamic_module_on_network_filter_config_route_configuration, or
+ the call is not made in envoy_dynamic_module_on_network_filter_config_new. A config_source that
+ Envoy cannot subscribe with fails the filter configuration.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        config_source: envoy_dynamic_module_type_module_buffer,
+        route_config_name: envoy_dynamic_module_type_module_buffer,
+        stat_prefix: envoy_dynamic_module_type_module_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret is called by the
+ module on the main thread to subscribe to a generic secret: one of the static secrets of the
+ bootstrap, or one that comes over SDS. The secret is the one that the HTTP filters of the HTTP
+ connection manager get for the same configuration, such as the credential injector and OAuth2
+ filters. The module gets the secret as it is now in ``secret``, and its updates with
+ envoy_dynamic_module_on_network_filter_config_generic_secret.
+
+ When the module subscribes in envoy_dynamic_module_on_network_filter_config_new, the listener
+ does not take connections until the first update of a secret that comes over SDS. When it
+ subscribes later, such as in
+ envoy_dynamic_module_on_network_filter_config_route_configuration, Envoy starts to fetch a
+ secret that it does not have yet at once.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param sds_secret_config is the serialized
+ envoy.extensions.transport_sockets.tls.v3.SdsSecretConfig that names the secret. Without an
+ sds_config, it is one of the static secrets.
+ @param secret is where Envoy puts the secret as it is now, in the form that
+ envoy_dynamic_module_on_network_filter_config_generic_secret gets it. It is empty when the
+ secret is not known yet. It is owned by Envoy and valid until the module returns to Envoy or
+ ends the subscription. It can be null.
+ @return the ID of the subscription, which is never 0, or 0 if sds_secret_config is malformed,
+ the bootstrap does not have the static secret, a data source of the secret cannot be read,
+ Envoy cannot subscribe with the sds_config, the module does not implement
+ envoy_dynamic_module_on_network_filter_config_generic_secret, or the call is not made on the
+ main thread.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        sds_secret_config: envoy_dynamic_module_type_module_buffer,
+        secret: *mut envoy_dynamic_module_type_envoy_buffer,
+    ) -> u64;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret is called by the
+ module on the main thread to end a subscription that
+ envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret made. The
+ subscriptions that are left when the configuration is destroyed end with it.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param subscription_id is the ID of the subscription. An ID that is not of a subscription is
+ ignored, as is a call that is not made on the main thread.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        subscription_id: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_start_grpc_stream is called by the module to
+ start a gRPC stream of the configuration on the calling thread, with Envoy's gRPC client for the
+ service. Its messages and its close come to
+ envoy_dynamic_module_on_network_filter_config_grpc_stream_message and
+ envoy_dynamic_module_on_network_filter_config_grpc_stream_close on this thread. A unary call is a
+ stream whose one message ends it.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param grpc_service is the serialized envoy.config.core.v3.GrpcService to call, with its initial
+ metadata.
+ @param service_full_name is the full name of the gRPC service, such as
+ "envoy.service.accesslog.v3.AccessLogService".
+ @param method_name is the name of the method, such as "StreamAccessLogs".
+ @param retry_policy is the serialized envoy.config.core.v3.RetryPolicy with which the start of
+ the stream is retried on a connect failure and the policy's own conditions, as the gRPC access
+ loggers' grpc_stream_retry_policy, or empty for none.
+ @param stream_id is where the ID of the stream is written, which is never 0.
+ @return true if the stream started, or false if grpc_service or retry_policy is malformed, its
+ client cannot be created, such as for a cluster that does not exist, the stream failed at once,
+ the module does not implement the hooks of the streams, or the configuration has no threads, as
+ when it is not created by a listener.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_start_grpc_stream(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        grpc_service: envoy_dynamic_module_type_module_buffer,
+        service_full_name: envoy_dynamic_module_type_module_buffer,
+        method_name: envoy_dynamic_module_type_module_buffer,
+        retry_policy: envoy_dynamic_module_type_module_buffer,
+        stream_id: *mut u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_send_grpc_stream_message is called by the
+ module to send a message on a gRPC stream of the configuration that the calling thread started.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param stream_id is the ID of the stream.
+ @param message is the serialized message, which Envoy frames.
+ @param end_stream is whether the message ends the module's side of the stream.
+ @return false if the stream is not an open stream of this thread.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_send_grpc_stream_message(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        stream_id: u64,
+        message: envoy_dynamic_module_type_module_buffer,
+        end_stream: bool,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_grpc_stream_above_high_watermark is called
+ by the module to know whether a gRPC stream of the configuration that the calling thread started
+ has more to send than its buffer's high watermark, as the streaming gRPC access loggers check
+ before each message.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param stream_id is the ID of the stream.
+ @return true if the stream is above its high watermark, false if not or if it is not an open
+ stream of this thread.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_grpc_stream_above_high_watermark(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        stream_id: u64,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_thread_timer_new is called by the module to
+ create a timer of the configuration on the calling thread, disabled, as a gRPC access logger's
+ flush timer of each worker thread. When it fires,
+ envoy_dynamic_module_on_network_filter_config_thread_timer_fired is called on this thread. The
+ timer lives as long as the configuration's state on the thread.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @return the ID of the timer, which is never 0, or 0 if the module does not implement
+ envoy_dynamic_module_on_network_filter_config_thread_timer_fired or the configuration has no
+ threads.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_thread_timer_new(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+    ) -> u64;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_thread_timer_enable is called by the module
+ to enable a timer that the calling thread created, or to enable it again with a new delay. An ID
+ that is not of a timer of this thread is ignored.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param timer_id is the ID of the timer.
+ @param delay_ms is the delay in milliseconds after which the timer fires.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_thread_timer_enable(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        timer_id: u64,
+        delay_ms: u64,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_config_set_tracer is called by the module to have
+ the filters of a configuration report their spans to the tracer of a tracing provider, as the
+ provider of an HTTP connection manager's tracing configuration. It can only be called in
+ envoy_dynamic_module_on_network_filter_config_new. Envoy creates the tracer once that hook
+ returns, or takes the one it already has for the same provider; if the tracer cannot be created,
+ the configuration of the filter is rejected.
+
+ @param filter_config_envoy_ptr is the pointer to the DynamicModuleNetworkFilterConfig object.
+ @param provider is the serialized envoy.config.trace.v3.Tracing.Http of the provider.
+ @return true if the provider was taken, false if this is called outside of the hook or the
+ provider cannot be parsed.*/
+    pub fn envoy_dynamic_module_callback_network_filter_config_set_tracer(
+        filter_config_envoy_ptr: envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+        provider: envoy_dynamic_module_type_module_buffer,
+    ) -> bool;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_start_span is called by the module to start the
+ span of a request with the tracer of the filter's configuration. The tracer reads the trace
+ context of the request from the given headers, and what it changes of them can be read with
+ envoy_dynamic_module_callback_network_filter_get_trace_context_changes until the next call that
+ takes headers.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param request_headers is the headers of the request, with keys in lower case. They are read
+ only during the call.
+ @param request_headers_size is the number of headers.
+ @param egress is whether the span is of an egress operation instead of an ingress one, as for a
+ listener of outbound traffic.
+ @param spawn_upstream_span is whether the upstream requests of the request get spans of their
+ own, which tells the tracer what kind of span this is.
+ @param traced is whether the request is to be traced.
+ @param reason is why it is or is not.
+ @param start_time_ns is when the request started in nanoseconds since the Unix epoch, or 0 for
+ now.
+ @return the span, which the module owns and finishes with
+ envoy_dynamic_module_callback_http_child_span_finish, or null if the configuration has no tracer.
+ The callbacks of envoy_dynamic_module_callback_http_span_* take it as they take an HTTP stream's
+ span.*/
+    pub fn envoy_dynamic_module_callback_network_filter_start_span(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        request_headers: *const envoy_dynamic_module_type_module_http_header,
+        request_headers_size: usize,
+        egress: bool,
+        spawn_upstream_span: bool,
+        traced: bool,
+        reason: envoy_dynamic_module_type_network_filter_trace_reason,
+        start_time_ns: u64,
+    ) -> envoy_dynamic_module_type_child_span_module_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size is called by the
+ module to get the number of changes that the tracer made to the headers given to the last
+ envoy_dynamic_module_callback_network_filter_start_span or
+ envoy_dynamic_module_callback_network_filter_span_inject_context.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @return the number of changes.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+    ) -> usize;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_get_trace_context_changes is called by the module
+ to get the changes that the tracer made to the headers given to the last
+ envoy_dynamic_module_callback_network_filter_start_span or
+ envoy_dynamic_module_callback_network_filter_span_inject_context, in the order it made them. A
+ change with a value sets the one header of its key to the value, and a change whose value
+ pointer is null removes the headers of its key. The buffers are owned by Envoy and valid until
+ the next of those two calls or the end of the hook.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param changes_out is an array of at least
+ envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size entries that is
+ filled with the changes.
+ @return the number of changes written.*/
+    pub fn envoy_dynamic_module_callback_network_filter_get_trace_context_changes(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        changes_out: *mut envoy_dynamic_module_type_envoy_http_header,
+    ) -> usize;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_span_log is called by the module to record an event
+ in a span.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param span is the pointer to the span.
+ @param timestamp_ns is the time of the event in nanoseconds since the Unix epoch.
+ @param event is the event.*/
+    pub fn envoy_dynamic_module_callback_network_filter_span_log(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        span: envoy_dynamic_module_type_span_envoy_ptr,
+        timestamp_ns: u64,
+        event: envoy_dynamic_module_type_module_buffer,
+    );
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_span_spawn_child is called by the module to start a
+ span that is a child of another, as the router does for an upstream request.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param span is the pointer to the parent span.
+ @param egress is whether the request is of an egress operation, as given to
+ envoy_dynamic_module_callback_network_filter_start_span.
+ @param spawn_upstream_span is whether upstream requests get spans of their own, as given to
+ envoy_dynamic_module_callback_network_filter_start_span.
+ @param name is the name of the child span.
+ @param start_time_ns is when the child span starts in nanoseconds since the Unix epoch, or 0 for
+ now.
+ @return the child span, which the module owns and finishes with
+ envoy_dynamic_module_callback_http_child_span_finish, or null if the tracer starts none.*/
+    pub fn envoy_dynamic_module_callback_network_filter_span_spawn_child(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        span: envoy_dynamic_module_type_span_envoy_ptr,
+        egress: bool,
+        spawn_upstream_span: bool,
+        name: envoy_dynamic_module_type_module_buffer,
+        start_time_ns: u64,
+    ) -> envoy_dynamic_module_type_child_span_module_ptr;
+}
+#[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /** envoy_dynamic_module_callback_network_filter_span_inject_context is called by the module to have
+ a span write its trace context to the headers of a request that goes upstream. What the span
+ changes of the given headers can be read with
+ envoy_dynamic_module_callback_network_filter_get_trace_context_changes until the next call that
+ takes headers, and the module applies it to the request.
+
+ @param filter_envoy_ptr is the pointer to the DynamicModuleNetworkFilter object.
+ @param span is the pointer to the span.
+ @param request_headers is the headers of the request, with keys in lower case. They are read
+ only during the call.
+ @param request_headers_size is the number of headers.
+ @param connection_id is the ID of the upstream connection that the request goes to, whose host
+ and cluster the span is told, or 0 for none.
+ @return true if the context was injected, false if the headers are not valid.*/
+    pub fn envoy_dynamic_module_callback_network_filter_span_inject_context(
+        filter_envoy_ptr: envoy_dynamic_module_type_network_filter_envoy_ptr,
+        span: envoy_dynamic_module_type_span_envoy_ptr,
+        request_headers: *const envoy_dynamic_module_type_module_http_header,
+        request_headers_size: usize,
+        connection_id: u64,
+    ) -> bool;
 }
 #[cfg_attr(envoy_dynamic_module_dll, link(name = "envoy", kind = "raw-dylib"))]
 unsafe extern "C" {

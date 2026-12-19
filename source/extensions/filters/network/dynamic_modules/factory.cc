@@ -5,6 +5,7 @@
 #include "source/common/access_log/access_log_impl.h"
 #include "source/common/protobuf/utility.h"
 #include "source/common/runtime/runtime_features.h"
+#include "source/common/tracing/tracer_manager_impl.h"
 #include "source/extensions/dynamic_modules/dynamic_module_stats.h"
 #include "source/extensions/filters/network/dynamic_modules/filter.h"
 #include "source/extensions/filters/network/dynamic_modules/filter_config.h"
@@ -57,9 +58,9 @@ DynamicModuleNetworkFilterConfigFactory::createFilterFactoryFromProtoTyped(
               proto_config.filter_name(), config, metrics_namespace, std::move(dynamic_module),
               server_context.clusterManager(), server_context.scope(),
               server_context.mainThreadDispatcher(),
-              context.shouldBypassOverloadManager()
-                  ? OptRef<Server::LoadShedPointProvider>()
-                  : makeOptRef<Server::LoadShedPointProvider>(server_context.overloadManager()));
+              context.shouldBypassOverloadManager() ? OptRef<Server::OverloadManager>()
+                                                    : makeOptRef(server_context.overloadManager()),
+              &context);
 
   if (!filter_config.ok()) {
     Extensions::DynamicModules::incrementLoadFailure(
@@ -78,6 +79,33 @@ DynamicModuleNetworkFilterConfigFactory::createFilterFactoryFromProtoTyped(
   filter_config.value()->flush_access_log_on_start_ =
       proto_config.access_log_options().flush_access_log_on_start();
   filter_config.value()->random_generator_ = server_context.api().randomGenerator();
+  filter_config.value()->http_context_ = server_context.httpContext();
+  filter_config.value()->grpc_context_ = server_context.grpcContext();
+  filter_config.value()->local_info_ = server_context.localInfo();
+  filter_config.value()->server_context_ = server_context;
+  filter_config.value()->drain_decision_ = context.drainDecision();
+  filter_config.value()->direction_ = context.direction();
+
+  for (const auto& request : filter_config.value()->route_configuration_requests_) {
+    auto subscription = std::make_unique<
+        Extensions::DynamicModules::NetworkFilters::RouteConfigurationSubscription>(
+        *filter_config.value(), request.route_config_name);
+    RETURN_IF_NOT_OK(subscription->subscribe(
+        request.config_source, request.stat_prefix,
+        server_context.clusterManager().subscriptionFactory(), server_context.scope(),
+        server_context.messageValidationContext().dynamicValidationVisitor(),
+        context.initManager()));
+    filter_config.value()->route_configuration_subscriptions_.push_back(std::move(subscription));
+  }
+  filter_config.value()->route_configuration_requests_.clear();
+
+  // The tracer is the one an HTTP connection manager gets for the same provider.
+  if (filter_config.value()->tracer_request_.has_value()) {
+    filter_config.value()->tracer_manager_ = Tracing::TracerManagerImpl::singleton(context);
+    filter_config.value()->tracer_ = filter_config.value()->tracer_manager_->getOrCreateTracer(
+        &filter_config.value()->tracer_request_.value());
+    filter_config.value()->tracer_request_.reset();
+  }
 
   // When the runtime guard is enabled, register the metrics namespace as a custom stat namespace.
   // This causes the namespace prefix to be stripped from prometheus output and no envoy_ prefix

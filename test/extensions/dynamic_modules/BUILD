@@ -103,6 +103,7 @@ envoy_cc_test(
     shard_count = 8,
     deps = [
         "//source/common/common:minimal_logger_lib",
+        "//source/common/network:address_lib",
         "//source/extensions/dynamic_modules:abi_impl",
         "//test/mocks/server:overload_manager_mocks",
         "//test/mocks/server:server_factory_context_mocks",

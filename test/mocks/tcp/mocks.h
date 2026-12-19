@@ -45,6 +45,7 @@ public:
   MOCK_METHOD(void, addUpstreamCallbacks, (ConnectionPool::UpstreamCallbacks&));
   void setConnectionState(ConnectionStatePtr&& state) override { setConnectionState_(state); }
   MOCK_METHOD(ConnectionPool::ConnectionState*, connectionState, ());
+  MOCK_METHOD(bool, draining, (), (const));
 
   MOCK_METHOD(void, setConnectionState_, (ConnectionPool::ConnectionStatePtr & state));
 
