@@ -367,6 +367,25 @@ pub(crate) fn read_buffer_chunks<'a>(
   (chunks, total)
 }
 
+/// Like [`read_buffer_chunks`], but into the front of `chunks` instead of a new list: the chunk
+/// count and the total byte length, `(0, 0)` with nothing written when `fill` fails, or `None`
+/// with nothing written when there are more chunks than `chunks` holds.
+pub(crate) fn fill_buffer_chunks<'a>(
+  chunks: &mut [EnvoyBuffer<'a>],
+  count: usize,
+  fill: impl FnOnce(*mut crate::abi::envoy_dynamic_module_type_envoy_buffer) -> bool,
+) -> Option<(usize, usize)> {
+  if count == 0 {
+    return Some((0, 0));
+  }
+  let slots = chunks.get_mut(.. count)?;
+  if !fill(slots.as_mut_ptr() as *mut crate::abi::envoy_dynamic_module_type_envoy_buffer) {
+    slots.fill(EnvoyBuffer::default());
+    return Some((0, 0));
+  }
+  Some((count, slots.iter().map(|chunk| chunk.length).sum()))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -517,5 +536,59 @@ mod tests {
     });
     assert_eq!(total, 6);
     assert_eq!(chunks.len(), 6);
+  }
+
+  #[test]
+  fn fill_buffer_chunks_writes_the_front_of_the_slots() {
+    static DATA: [u8; 5] = *b"abcde";
+    let mut slots = [EnvoyBuffer::default(); 3];
+    let filled = fill_buffer_chunks(&mut slots, 2, |ptr| {
+      unsafe {
+        *ptr.add(0) = crate::abi::envoy_dynamic_module_type_envoy_buffer {
+          ptr: DATA.as_ptr() as _,
+          length: 2,
+        };
+        *ptr.add(1) = crate::abi::envoy_dynamic_module_type_envoy_buffer {
+          ptr: DATA.as_ptr().wrapping_add(2) as _,
+          length: 3,
+        };
+      }
+      true
+    });
+    assert_eq!(filled, Some((2, 5)));
+    assert_eq!(
+      (slots[0], slots[1]),
+      (EnvoyBuffer::new(b"ab"), EnvoyBuffer::new(b"cde"))
+    );
+    assert!(slots[2].raw_ptr.is_null());
+  }
+
+  #[test]
+  fn fill_buffer_chunks_needs_a_slot_for_each_chunk() {
+    let mut slots = [EnvoyBuffer::default(); 2];
+    let filled = fill_buffer_chunks(&mut slots, 3, |_| unreachable!("too few slots to fill"));
+    assert_eq!(filled, None);
+    assert!(slots.iter().all(|slot| slot.raw_ptr.is_null()));
+    assert_eq!(
+      fill_buffer_chunks(&mut [], 0, |_| unreachable!("nothing to fill")),
+      Some((0, 0))
+    );
+  }
+
+  #[test]
+  fn fill_buffer_chunks_leaves_the_slots_empty_when_fill_fails() {
+    static DATA: [u8; 1] = *b"a";
+    let mut slots = [EnvoyBuffer::default(); 2];
+    let filled = fill_buffer_chunks(&mut slots, 2, |ptr| {
+      unsafe {
+        *ptr = crate::abi::envoy_dynamic_module_type_envoy_buffer {
+          ptr: DATA.as_ptr() as _,
+          length: 1,
+        };
+      }
+      false
+    });
+    assert_eq!(filled, Some((0, 0)));
+    assert!(slots.iter().all(|slot| slot.raw_ptr.is_null()));
   }
 }

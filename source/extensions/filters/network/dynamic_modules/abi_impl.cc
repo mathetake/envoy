@@ -3,22 +3,35 @@
 #include <cstddef>
 #include <limits>
 
+#include "envoy/config/core/v3/base.pb.h"
+#include "envoy/config/core/v3/grpc_service.pb.h"
 #include "envoy/config/core/v3/socket_option.pb.h"
 #include "envoy/http/message.h"
 #include "envoy/registry/registry.h"
 #include "envoy/router/string_accessor.h"
+#include "envoy/tracing/trace_config.h"
+#include "envoy/tracing/trace_context.h"
 
 #include "source/common/common/thread.h"
 #include "source/common/common/utility.h"
+#include "source/common/grpc/context_impl.h"
+#include "source/common/http/codes.h"
+#include "source/common/http/header_map_impl.h"
 #include "source/common/http/message_impl.h"
+#include "source/common/http/utility.h"
+#include "source/common/network/proxy_protocol_filter_state.h"
 #include "source/common/network/socket_option_impl.h"
 #include "source/common/network/upstream_socket_options_filter_state.h"
 #include "source/common/network/utility.h"
 #include "source/common/protobuf/protobuf.h"
+#include "source/common/protobuf/utility.h"
 #include "source/common/router/string_accessor_impl.h"
+#include "source/common/stats/symbol_table.h"
 #include "source/common/stats/utility.h"
+#include "source/common/stats/well_known_stat_names.h"
 #include "source/common/stream_info/stream_info_impl.h"
 #include "source/common/stream_info/utility.h"
+#include "source/common/upstream/host_utility.h"
 #include "source/common/upstream/upstream_impl.h"
 #include "source/extensions/clusters/common/logical_host.h"
 #include "source/extensions/dynamic_modules/abi/abi.h"
@@ -34,22 +47,27 @@ namespace {
 namespace AccessLog = Envoy::AccessLog;
 
 using Envoy::MonotonicTime;
+using Envoy::OptRef;
 using Envoy::StringUtil;
 using Envoy::Extensions::DynamicModules::ContextAccessor;
 using Envoy::Extensions::DynamicModules::isValidModuleBuffer;
 using Envoy::Extensions::DynamicModules::narrowToInt;
+using Envoy::Extensions::DynamicModules::NetworkFilters::ConfigThreadState;
 using Envoy::Extensions::DynamicModules::NetworkFilters::DynamicModuleNetworkFilter;
 using Envoy::Extensions::DynamicModules::NetworkFilters::DynamicModuleNetworkFilterConfig;
 using Envoy::Extensions::DynamicModules::NetworkFilters::DynamicModuleNetworkFilterConfigScheduler;
+namespace Event = Envoy::Event;
 using Envoy::Extensions::DynamicModules::NetworkFilters::DynamicModuleNetworkFilterScheduler;
 using Envoy::Extensions::DynamicModules::NetworkFilters::DynamicModuleNetworkFilterTimer;
 namespace Buffer = Envoy::Buffer;
+namespace Grpc = Envoy::Grpc;
 namespace Http = Envoy::Http;
 namespace Network = Envoy::Network;
 namespace Protobuf = Envoy::Protobuf;
 namespace Router = Envoy::Router;
 namespace Stats = Envoy::Stats;
 namespace StreamInfo = Envoy::StreamInfo;
+namespace Tracing = Envoy::Tracing;
 namespace Upstream = Envoy::Upstream;
 
 using Envoy::Extensions::DynamicModules::MetricRegistry;
@@ -235,6 +253,17 @@ bool envoy_dynamic_module_callback_network_filter_drain_read_buffer(
   return false;
 }
 
+size_t envoy_dynamic_module_callback_network_filter_take_read_slices(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_slice* slices_out, size_t slices_capacity) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->takeReadSlices(connection_id, slices_out, slices_capacity);
+}
+
+void envoy_dynamic_module_callback_network_slice_release(void* handle) {
+  delete static_cast<Buffer::SliceData*>(handle);
+}
+
 bool envoy_dynamic_module_callback_network_filter_drain_write_buffer(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, size_t length) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
@@ -335,6 +364,14 @@ void envoy_dynamic_module_callback_network_filter_inject_write_data(
   filter->writeCallbacks()->injectWriteDataToFilterChain(buffer, end_stream);
 }
 
+bool envoy_dynamic_module_callback_network_filter_write_pieces(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer* data, size_t data_length,
+    void (*release)(void* release_ctx), void* release_ctx, bool end_stream) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->writePieces(connection_id, data, data_length, release, release_ctx, end_stream);
+}
+
 void envoy_dynamic_module_callback_network_filter_continue_reading(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
@@ -348,6 +385,49 @@ void envoy_dynamic_module_callback_network_filter_close(
     envoy_dynamic_module_type_network_connection_close_type close_type) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
   filter->connection().close(toEnvoyCloseType(close_type), "dynamic_module_close");
+}
+
+void envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t timeout_milliseconds) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  filter->connection().setDelayedCloseTimeout(std::chrono::milliseconds(timeout_milliseconds));
+}
+
+bool envoy_dynamic_module_callback_network_filter_should_drain_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, double ramp_factor) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter->shouldDrainClose(ramp_factor);
+}
+
+bool envoy_dynamic_module_callback_network_filter_is_health_check_failed(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter->healthCheckFailed();
+}
+
+uint64_t envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t grace_period_milliseconds, double window_start_factor) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter
+      ->proactiveDrainDelay(std::chrono::milliseconds(grace_period_milliseconds),
+                            window_start_factor)
+      .count();
+}
+
+double envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer name) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  auto overload_manager = filter->getFilterConfig().overload_manager_;
+  if (!overload_manager.has_value()) {
+    return 0;
+  }
+  // A buffer of the thread's, so that looking the action up allocates nothing.
+  thread_local std::string action;
+  action.assign(name.ptr, name.length);
+  return overload_manager->getThreadLocalOverloadState().getState(action).value().value();
 }
 
 uint64_t envoy_dynamic_module_callback_network_filter_get_connection_id(
@@ -457,6 +537,42 @@ bool envoy_dynamic_module_callback_network_filter_get_direct_remote_address(
   return true;
 }
 
+bool envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_envoy_buffer* address_out, uint32_t* port_out, bool* restored_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const Network::ConnectionInfoProvider& info = filter->connection().connectionInfoProvider();
+  *restored_out = info.localAddressRestored();
+  const auto& address = info.directLocalAddress();
+  if (address == nullptr || address->ip() == nullptr) {
+    *address_out = {nullptr, 0};
+    *port_out = 0;
+    return false;
+  }
+  const std::string& addr_str = address->ip()->addressAsString();
+  *address_out = {addr_str.data(), addr_str.size()};
+  *port_out = address->ip()->port();
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Network::Connection& connection = filter->connection();
+  const StreamInfo::FilterStateSharedPtr& filter_state = connection.streamInfo().filterState();
+  if (filter_state->hasData<Network::ProxyProtocolFilterState>(
+          Network::ProxyProtocolFilterState::key())) {
+    return false;
+  }
+  filter_state->setData(
+      Network::ProxyProtocolFilterState::key(),
+      std::make_unique<Network::ProxyProtocolFilterState>(
+          Network::ProxyProtocolData{connection.connectionInfoProvider().remoteAddress(),
+                                     connection.connectionInfoProvider().localAddress()}),
+      StreamInfo::FilterState::LifeSpan::Connection);
+  return true;
+}
+
 size_t envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans_size(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
   auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
@@ -530,6 +646,81 @@ bool envoy_dynamic_module_callback_network_filter_get_ssl_subject(
   result_out->ptr = const_cast<char*>(subject.data());
   result_out->length = subject.size();
   return true;
+}
+
+namespace {
+
+bool sslString(envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+               envoy_dynamic_module_type_envoy_buffer* result_out,
+               const std::string& (Envoy::Ssl::ConnectionInfo::*get)() const) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const auto ssl = filter->connection().ssl();
+  if (!ssl) {
+    result_out->ptr = nullptr;
+    result_out->length = 0;
+    return false;
+  }
+  const std::string& value = ((*ssl).*get)();
+  result_out->ptr = const_cast<char*>(value.data());
+  result_out->length = value.size();
+  return true;
+}
+
+size_t sslStringsSize(envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+                      absl::Span<const std::string> (Envoy::Ssl::ConnectionInfo::*get)() const) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const auto ssl = filter->connection().ssl();
+  return ssl ? ((*ssl).*get)().size() : 0;
+}
+
+bool sslStrings(envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+                envoy_dynamic_module_type_envoy_buffer* out,
+                absl::Span<const std::string> (Envoy::Ssl::ConnectionInfo::*get)() const) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const auto ssl = filter->connection().ssl();
+  if (!ssl) {
+    return false;
+  }
+  const absl::Span<const std::string> values = ((*ssl).*get)();
+  for (size_t i = 0; i < values.size(); ++i) {
+    out[i].ptr = const_cast<char*>(values[i].data());
+    out[i].length = values[i].size();
+  }
+  return true;
+}
+
+} // namespace
+
+bool envoy_dynamic_module_callback_network_filter_get_ssl_issuer(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_envoy_buffer* result_out) {
+  return sslString(filter_envoy_ptr, result_out,
+                   &Envoy::Ssl::ConnectionInfo::issuerPeerCertificate);
+}
+
+size_t envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
+  return sslStringsSize(filter_envoy_ptr,
+                        &Envoy::Ssl::ConnectionInfo::pemEncodedPeerCertificateChain);
+}
+
+bool envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_envoy_buffer* certs_out) {
+  return sslStrings(filter_envoy_ptr, certs_out,
+                    &Envoy::Ssl::ConnectionInfo::pemEncodedPeerCertificateChain);
+}
+
+size_t envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
+  return sslStringsSize(filter_envoy_ptr, &Envoy::Ssl::ConnectionInfo::uriSanLocalCertificate);
+}
+
+bool envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_envoy_buffer* sans_out) {
+  return sslStrings(filter_envoy_ptr, sans_out,
+                    &Envoy::Ssl::ConnectionInfo::uriSanLocalCertificate);
 }
 
 bool envoy_dynamic_module_callback_network_set_filter_state_bytes(
@@ -808,6 +999,513 @@ envoy_dynamic_module_callback_network_filter_http_callout(
                                  std::move(message), timeout_milliseconds);
 }
 
+envoy_dynamic_module_type_network_filter_upstream_connect_result
+envoy_dynamic_module_callback_network_filter_upstream_connect(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+    uint64_t* connection_id_out,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason* failure_reason_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  return filter->upstreamConnect(absl::string_view(cluster_name.ptr, cluster_name.length), options,
+                                 *connection_id_out, *failure_reason_out);
+}
+
+void* envoy_dynamic_module_callback_network_filter_cluster_resource_acquire(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    envoy_dynamic_module_type_network_filter_cluster_resource resource, bool high_priority) {
+  if (resource != envoy_dynamic_module_type_network_filter_cluster_resource_Requests &&
+      resource != envoy_dynamic_module_type_network_filter_cluster_resource_Retries) {
+    return nullptr;
+  }
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->acquireClusterResource(
+          absl::string_view(cluster_name.ptr, cluster_name.length),
+          resource == envoy_dynamic_module_type_network_filter_cluster_resource_Requests,
+          high_priority);
+}
+
+bool envoy_dynamic_module_callback_network_filter_cluster_choose_host(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+    uint64_t* host_id_out, envoy_dynamic_module_type_envoy_buffer* address_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  absl::string_view address;
+  if (!filter->chooseHost(absl::string_view(cluster_name.ptr, cluster_name.length), options,
+                          *host_id_out, address)) {
+    return false;
+  }
+  *address_out = {const_cast<char*>(address.data()), address.size()};
+  return true;
+}
+
+void envoy_dynamic_module_callback_network_filter_cluster_resource_release(void* handle) {
+  DynamicModuleNetworkFilter::releaseClusterResource(handle);
+}
+
+envoy_dynamic_module_type_network_filter_upstream_state_module_ptr
+envoy_dynamic_module_callback_network_filter_upstream_take_state(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamTakeState(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_release(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_filter_upstream_state_module_ptr state) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamRelease(connection_id, state);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_close(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->upstreamClose(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    bool disable) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamReadDisable(connection_id, disable);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_is_draining(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamDraining(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_get_host(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out,
+    envoy_dynamic_module_type_envoy_buffer* hostname_out, uint64_t* host_id_out, bool* tls_out) {
+  absl::string_view address;
+  absl::string_view hostname;
+  if (!static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+           ->upstreamHost(connection_id, address, hostname, *host_id_out, *tls_out)) {
+    return false;
+  }
+  *address_out = {const_cast<char*>(address.data()), address.size()};
+  *hostname_out = {const_cast<char*>(hostname.data()), hostname.size()};
+  return true;
+}
+
+uint64_t envoy_dynamic_module_callback_network_filter_retry_priority_new(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer config, uint32_t max_retries) {
+  if (config.ptr == nullptr) {
+    return 0;
+  }
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->newRetryPriority(absl::string_view(config.ptr, config.length), max_retries);
+}
+
+bool envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t retry_priority_id,
+    uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->retryPriorityHostAttempted(retry_priority_id, connection_id);
+}
+
+void envoy_dynamic_module_callback_network_filter_retry_priority_delete(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    uint64_t retry_priority_id) {
+  static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->deleteRetryPriority(retry_priority_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* address_out) {
+  absl::string_view address;
+  if (!static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+           ->upstreamLocalAddress(connection_id, address)) {
+    return false;
+  }
+  *address_out = {const_cast<char*>(address.data()), address.size()};
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_get_negotiated_protocol(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_envoy_buffer* protocol_out) {
+  absl::string_view protocol;
+  if (!static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+           ->negotiatedProtocol(connection_id, protocol)) {
+    return false;
+  }
+  *protocol_out = {const_cast<char*>(protocol.data()), protocol.size()};
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_put_outlier_result(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_filter_upstream_outlier_result result, uint32_t http_status) {
+  using Upstream::Outlier::Result;
+  std::optional<Result> outlier_result;
+  switch (result) {
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_LocalOriginTimeout:
+    outlier_result = Result::LocalOriginTimeout;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_LocalOriginConnectFailed:
+    outlier_result = Result::LocalOriginConnectFailed;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_LocalOriginConnectSuccess:
+    outlier_result = Result::LocalOriginConnectSuccess;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_LocalOriginConnectSuccessFinal:
+    outlier_result = Result::LocalOriginConnectSuccessFinal;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_ExtOriginRequestFailed:
+    outlier_result = Result::ExtOriginRequestFailed;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_ExtOriginRequestSuccess:
+    outlier_result = Result::ExtOriginRequestSuccess;
+    break;
+  case envoy_dynamic_module_type_network_filter_upstream_outlier_result_ExtOriginRequestDegraded:
+    outlier_result = Result::ExtOriginRequestDegraded;
+    break;
+  }
+  if (!outlier_result.has_value()) {
+    return false;
+  }
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamPutOutlierResult(connection_id, *outlier_result,
+                                 http_status == 0 ? std::nullopt
+                                                  : std::optional<uint64_t>(http_status));
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_set_host_unhealthy(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+      ->upstreamSetHostUnhealthy(connection_id);
+}
+
+bool envoy_dynamic_module_callback_network_filter_upstream_increment_host_stat(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, uint64_t connection_id,
+    envoy_dynamic_module_type_network_filter_upstream_host_stat stat) {
+  Upstream::HostDescriptionConstSharedPtr host =
+      static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)
+          ->upstreamHostForResults(connection_id);
+  if (host == nullptr) {
+    return false;
+  }
+  switch (stat) {
+  case envoy_dynamic_module_type_network_filter_upstream_host_stat_RqSuccess:
+    Upstream::HostUtility::chargeRequestSuccess(*host);
+    return true;
+  case envoy_dynamic_module_type_network_filter_upstream_host_stat_RqError:
+    Upstream::HostUtility::chargeRequestError(*host);
+    return true;
+  case envoy_dynamic_module_type_network_filter_upstream_host_stat_RqTimeout:
+    host->stats().rq_timeout_.inc();
+    return true;
+  }
+  return false;
+}
+
+namespace {
+
+// What the router's response stats need besides the cluster and the response.
+struct ResponseStatContext {
+  ResponseStatContext(DynamicModuleNetworkFilter& filter, Upstream::ThreadLocalCluster& cluster,
+                      uint64_t connection_id, envoy_dynamic_module_type_module_buffer prefix,
+                      bool upstream_canary, envoy_dynamic_module_type_module_buffer virtual_host,
+                      envoy_dynamic_module_type_module_buffer virtual_cluster,
+                      envoy_dynamic_module_type_module_buffer route)
+      : config(filter.getFilterConfig()), cluster_scope(cluster.info()->statsScope()),
+        symbol_table(cluster_scope.symbolTable()),
+        host(connection_id == 0 ? nullptr : filter.upstreamHostForResults(connection_id)),
+        canary(upstream_canary || (host != nullptr && host->canary())) {
+    // An empty dynamic name would still add a segment, so no prefix is the empty name.
+    if (prefix.length > 0) {
+      prefix_storage.emplace(absl::string_view(prefix.ptr, prefix.length), symbol_table);
+    }
+    // The router names these from its configuration, so they are symbolized to be the same stats.
+    // The virtual host only names stats with a virtual cluster or a route.
+    if (virtual_cluster.length > 0 || route.length > 0) {
+      virtual_host_storage.emplace(absl::string_view(virtual_host.ptr, virtual_host.length),
+                                   symbol_table);
+    }
+    if (virtual_cluster.length > 0) {
+      virtual_cluster_storage.emplace(
+          absl::string_view(virtual_cluster.ptr, virtual_cluster.length), symbol_table);
+    }
+    if (route.length > 0) {
+      route_storage.emplace(absl::string_view(route.ptr, route.length), symbol_table);
+    }
+  }
+
+  static Stats::StatName nameOf(const std::optional<Stats::StatNameManagedStorage>& storage) {
+    return storage.has_value() ? storage->statName() : Stats::StatName();
+  }
+  Stats::StatName prefixName() const {
+    return prefix_storage.has_value() ? prefix_storage->statName() : Stats::StatName();
+  }
+  Stats::StatName fromZone() const {
+    return config.local_info_.has_value() ? config.local_info_->zoneStatName() : Stats::StatName();
+  }
+  Stats::StatName toZone() const {
+    return host != nullptr ? host->localityZoneStatName() : Stats::StatName();
+  }
+
+  const DynamicModuleNetworkFilterConfig& config;
+  Stats::Scope& cluster_scope;
+  Stats::SymbolTable& symbol_table;
+  // The router names the prefix from x-envoy-upstream-alt-stat-name in the same way.
+  std::optional<Stats::StatNameDynamicStorage> prefix_storage;
+  std::optional<Stats::StatNameManagedStorage> virtual_host_storage;
+  std::optional<Stats::StatNameManagedStorage> virtual_cluster_storage;
+  std::optional<Stats::StatNameManagedStorage> route_storage;
+  const Upstream::HostDescriptionConstSharedPtr host;
+  const bool canary;
+};
+
+bool validResponseStatBuffers(
+    std::initializer_list<envoy_dynamic_module_type_module_buffer> buffers) {
+  return std::all_of(buffers.begin(), buffers.end(), isValidModuleBuffer);
+}
+
+} // namespace
+
+bool envoy_dynamic_module_callback_network_filter_cluster_charge_response_code(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer prefix, uint32_t response_code, bool upstream_canary,
+    bool internal_request, envoy_dynamic_module_type_module_buffer virtual_host_name,
+    envoy_dynamic_module_type_module_buffer virtual_cluster_name,
+    envoy_dynamic_module_type_module_buffer route_stat_prefix, bool exclude_http_code_stats) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Upstream::ThreadLocalCluster* cluster = getThreadLocalCluster(*filter, cluster_name);
+  if (cluster == nullptr || !filter->getFilterConfig().http_context_.has_value() ||
+      !validResponseStatBuffers(
+          {prefix, virtual_host_name, virtual_cluster_name, route_stat_prefix})) {
+    return false;
+  }
+  const ResponseStatContext context(*filter, *cluster, connection_id, prefix, upstream_canary,
+                                    virtual_host_name, virtual_cluster_name, route_stat_prefix);
+  const Http::CodeStats::ResponseStatInfo info{
+      *context.config.root_stats_scope_,
+      context.cluster_scope,
+      context.prefixName(),
+      response_code,
+      internal_request,
+      ResponseStatContext::nameOf(context.virtual_host_storage),
+      ResponseStatContext::nameOf(context.virtual_cluster_storage),
+      ResponseStatContext::nameOf(context.route_storage),
+      context.fromZone(),
+      context.toZone(),
+      context.canary};
+  context.config.http_context_->codeStats().chargeResponseStat(info, exclude_http_code_stats);
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_cluster_charge_response_time(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name, uint64_t connection_id,
+    envoy_dynamic_module_type_module_buffer prefix, uint64_t response_time_ms, bool upstream_canary,
+    bool internal_request, envoy_dynamic_module_type_module_buffer virtual_host_name,
+    envoy_dynamic_module_type_module_buffer virtual_cluster_name,
+    envoy_dynamic_module_type_module_buffer route_stat_prefix) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Upstream::ThreadLocalCluster* cluster = getThreadLocalCluster(*filter, cluster_name);
+  if (cluster == nullptr || !filter->getFilterConfig().http_context_.has_value() ||
+      !validResponseStatBuffers(
+          {prefix, virtual_host_name, virtual_cluster_name, route_stat_prefix})) {
+    return false;
+  }
+  const ResponseStatContext context(*filter, *cluster, connection_id, prefix, upstream_canary,
+                                    virtual_host_name, virtual_cluster_name, route_stat_prefix);
+  const Http::CodeStats::ResponseTimingInfo info{
+      *context.config.root_stats_scope_,
+      context.cluster_scope,
+      context.prefixName(),
+      std::chrono::milliseconds(response_time_ms),
+      context.canary,
+      internal_request,
+      ResponseStatContext::nameOf(context.virtual_host_storage),
+      ResponseStatContext::nameOf(context.virtual_cluster_storage),
+      ResponseStatContext::nameOf(context.route_storage),
+      context.fromZone(),
+      context.toZone()};
+  context.config.http_context_->codeStats().chargeResponseTiming(info);
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    envoy_dynamic_module_type_network_filter_cluster_grpc_protocol protocol,
+    envoy_dynamic_module_type_module_buffer service, envoy_dynamic_module_type_module_buffer method,
+    bool configured_names, envoy_dynamic_module_type_network_filter_cluster_grpc_stat stat,
+    envoy_dynamic_module_type_module_buffer grpc_status, uint64_t value) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Upstream::ThreadLocalCluster* cluster = getThreadLocalCluster(*filter, cluster_name);
+  const DynamicModuleNetworkFilterConfig& config = filter->getFilterConfig();
+  if (cluster == nullptr || !config.grpc_context_.has_value() ||
+      !validResponseStatBuffers({service, method, grpc_status}) ||
+      (service.length == 0) != (method.length == 0)) {
+    return false;
+  }
+  Grpc::Context::Protocol grpc_protocol;
+  switch (protocol) {
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_protocol_Grpc:
+    grpc_protocol = Grpc::Context::Protocol::Grpc;
+    break;
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_protocol_GrpcWeb:
+    grpc_protocol = Grpc::Context::Protocol::GrpcWeb;
+    break;
+  default:
+    return false;
+  }
+
+  const Upstream::ClusterInfo& info = *cluster->info();
+  // The gRPC stats filter symbolizes the names of its allowlist and names the others dynamically,
+  // so the names are given the same way here to be the same stats.
+  Stats::SymbolTable& symbol_table = info.statsScope().symbolTable();
+  std::optional<Stats::StatNameManagedStorage> service_storage;
+  std::optional<Stats::StatNameManagedStorage> method_storage;
+  std::optional<Grpc::Context::RequestStatNames> names;
+  if (service.length > 0) {
+    const absl::string_view service_view(service.ptr, service.length);
+    const absl::string_view method_view(method.ptr, method.length);
+    if (configured_names) {
+      service_storage.emplace(service_view, symbol_table);
+      method_storage.emplace(method_view, symbol_table);
+      names =
+          Grpc::Context::RequestStatNames{service_storage->statName(), method_storage->statName()};
+    } else {
+      names = Grpc::Context::RequestStatNames{Stats::DynamicName(service_view),
+                                              Stats::DynamicName(method_view)};
+    }
+  }
+
+  Grpc::Context& context = *config.grpc_context_;
+  const bool grpc = grpc_protocol == Grpc::Context::Protocol::Grpc;
+  switch (stat) {
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_Status: {
+    // The context takes the status as the entry of a header map.
+    const Http::ResponseTrailerMapPtr trailers = Http::ResponseTrailerMapImpl::create();
+    trailers->setGrpcStatus(absl::string_view(grpc_status.ptr, grpc_status.length));
+    context.chargeStat(info, grpc_protocol, names, trailers->GrpcStatus());
+    return true;
+  }
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_Success:
+    context.chargeStat(info, grpc_protocol, names, true);
+    return true;
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_Failure:
+    context.chargeStat(info, grpc_protocol, names, false);
+    return true;
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_RequestMessageCount:
+    if (grpc) {
+      context.chargeRequestMessageStat(info, names, value);
+    }
+    return grpc;
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_ResponseMessageCount:
+    if (grpc) {
+      context.chargeResponseMessageStat(info, names, value);
+    }
+    return grpc;
+  case envoy_dynamic_module_type_network_filter_cluster_grpc_stat_UpstreamRqTime:
+    if (grpc) {
+      context.chargeUpstreamStat(info, names, std::chrono::milliseconds(value));
+    }
+    return grpc;
+  }
+  return false;
+}
+
+bool envoy_dynamic_module_callback_network_filter_cluster_increment_counter(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    envoy_dynamic_module_type_module_buffer name, uint64_t value) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Upstream::ThreadLocalCluster* cluster = getThreadLocalCluster(*filter, cluster_name);
+  if (cluster == nullptr || name.ptr == nullptr || name.length == 0) {
+    return false;
+  }
+  Stats::Scope& scope = cluster->info()->statsScope();
+  // The filters that keep such counters symbolize their names, so the name is symbolized here to
+  // be the same counter where one of them charges the same cluster.
+  const Stats::StatNameManagedStorage storage(absl::string_view(name.ptr, name.length),
+                                              scope.symbolTable());
+  scope.counterFromStatName(storage.statName()).add(value);
+  return true;
+}
+
+namespace {
+
+const char* routeStatName(envoy_dynamic_module_type_network_filter_route_stat stat) {
+  switch (stat) {
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqTotal:
+    return "upstream_rq_total";
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqTimeout:
+    return "upstream_rq_timeout";
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqRetry:
+    return "upstream_rq_retry";
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqRetrySuccess:
+    return "upstream_rq_retry_success";
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqRetryOverflow:
+    return "upstream_rq_retry_overflow";
+  case envoy_dynamic_module_type_network_filter_route_stat_UpstreamRqRetryLimitExceeded:
+    return "upstream_rq_retry_limit_exceeded";
+  }
+  return nullptr;
+}
+
+// Increments vhost.<virtual host>.<kind>.<name>.<leaf> with the tags that the router's
+// VirtualClusterStats and RouteStats have, so that the counter is the router's one.
+void incrementVirtualHostStat(Stats::Scope& scope, Stats::StatName virtual_host,
+                              Stats::StatName kind, Stats::StatName kind_tag, Stats::StatName name,
+                              Stats::StatName leaf) {
+  Stats::SymbolTable& symbol_table = scope.symbolTable();
+  const Stats::WellKnownStatNames& well_known = symbol_table.wellKnownStatNames();
+  const Stats::StatNameTag tags[] = {{well_known.tag_virtual_host_, virtual_host},
+                                     {kind_tag, name}};
+  const Stats::StatNameJoiner base_prefix({well_known.vhost_, kind}, symbol_table);
+  const Stats::StatNameJoiner prefix({well_known.vhost_, virtual_host, kind, name}, symbol_table);
+  Stats::LiteScopeHelper helper(scope, base_prefix.statName(), tags, prefix.statName());
+  helper.counterFromStatName(leaf).inc();
+}
+
+} // namespace
+
+bool envoy_dynamic_module_callback_network_filter_increment_route_stat(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer virtual_host_name,
+    envoy_dynamic_module_type_module_buffer virtual_cluster_name,
+    envoy_dynamic_module_type_module_buffer route_stat_prefix,
+    envoy_dynamic_module_type_network_filter_route_stat stat) {
+  const char* leaf_name = routeStatName(stat);
+  if (leaf_name == nullptr ||
+      !validResponseStatBuffers({virtual_host_name, virtual_cluster_name, route_stat_prefix})) {
+    return false;
+  }
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  Stats::Scope& scope = *filter->getFilterConfig().root_stats_scope_;
+  Stats::SymbolTable& symbol_table = scope.symbolTable();
+  const Stats::WellKnownStatNames& well_known = symbol_table.wellKnownStatNames();
+  const Stats::StatNameManagedStorage virtual_host(
+      absl::string_view(virtual_host_name.ptr, virtual_host_name.length), symbol_table);
+  const Stats::StatNameManagedStorage leaf(leaf_name, symbol_table);
+  if (virtual_cluster_name.length > 0) {
+    const Stats::StatNameManagedStorage virtual_cluster(
+        absl::string_view(virtual_cluster_name.ptr, virtual_cluster_name.length), symbol_table);
+    incrementVirtualHostStat(scope, virtual_host.statName(), well_known.vcluster_,
+                             well_known.tag_virtual_cluster_, virtual_cluster.statName(),
+                             leaf.statName());
+  }
+  if (route_stat_prefix.length > 0) {
+    const Stats::StatNameManagedStorage route(
+        absl::string_view(route_stat_prefix.ptr, route_stat_prefix.length), symbol_table);
+    incrementVirtualHostStat(scope, virtual_host.statName(), well_known.route_,
+                             well_known.tag_route_, route.statName(), leaf.statName());
+  }
+  return true;
+}
+
 namespace {
 
 Network::UpstreamSocketOptionsFilterState*
@@ -1040,6 +1738,53 @@ envoy_dynamic_module_callback_network_filter_config_define_histogram(
 }
 
 envoy_dynamic_module_type_metrics_result
+envoy_dynamic_module_callback_network_filter_config_define_root_counter(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer name, size_t* counter_id_ptr) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(config_envoy_ptr);
+  if (config->stat_creation_frozen_) {
+    return envoy_dynamic_module_type_metrics_result_Frozen;
+  }
+  Stats::StatName stat_name =
+      config->metrics().statNamePool().add(absl::string_view(name.ptr, name.length));
+  Stats::Counter& c = Stats::Utility::counterFromStatNames(*config->root_stats_scope_, {stat_name});
+  *counter_id_ptr = config->metrics().addCounter(MetricRegistry::CounterHandle(c));
+  return envoy_dynamic_module_type_metrics_result_Success;
+}
+
+envoy_dynamic_module_type_metrics_result
+envoy_dynamic_module_callback_network_filter_config_define_root_gauge(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer name, size_t* gauge_id_ptr) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(config_envoy_ptr);
+  if (config->stat_creation_frozen_) {
+    return envoy_dynamic_module_type_metrics_result_Frozen;
+  }
+  Stats::StatName stat_name =
+      config->metrics().statNamePool().add(absl::string_view(name.ptr, name.length));
+  Stats::Gauge& g = Stats::Utility::gaugeFromStatNames(*config->root_stats_scope_, {stat_name},
+                                                       Stats::Gauge::ImportMode::Accumulate);
+  *gauge_id_ptr = config->metrics().addGauge(MetricRegistry::GaugeHandle(g));
+  return envoy_dynamic_module_type_metrics_result_Success;
+}
+
+envoy_dynamic_module_type_metrics_result
+envoy_dynamic_module_callback_network_filter_config_define_root_histogram(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer name, size_t* histogram_id_ptr) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(config_envoy_ptr);
+  if (config->stat_creation_frozen_) {
+    return envoy_dynamic_module_type_metrics_result_Frozen;
+  }
+  Stats::StatName stat_name =
+      config->metrics().statNamePool().add(absl::string_view(name.ptr, name.length));
+  Stats::Histogram& h = Stats::Utility::histogramFromStatNames(
+      *config->root_stats_scope_, {stat_name}, Stats::Histogram::Unit::Unspecified);
+  *histogram_id_ptr = config->metrics().addHistogram(MetricRegistry::HistogramHandle(h));
+  return envoy_dynamic_module_type_metrics_result_Success;
+}
+
+envoy_dynamic_module_type_metrics_result
 envoy_dynamic_module_callback_network_filter_record_histogram_value(
     envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr, size_t id,
     uint64_t value) {
@@ -1148,6 +1893,55 @@ bool envoy_dynamic_module_callback_network_filter_get_cluster_host_count(
   if (degraded_count != nullptr) {
     *degraded_count = host_set->degradedHosts().size();
   }
+  return true;
+}
+
+static_assert(static_cast<int>(Http::Protocol::Http10) ==
+              envoy_dynamic_module_type_http_protocol_Http10);
+static_assert(static_cast<int>(Http::Protocol::Http11) ==
+              envoy_dynamic_module_type_http_protocol_Http11);
+static_assert(static_cast<int>(Http::Protocol::Http2) ==
+              envoy_dynamic_module_type_http_protocol_Http2);
+static_assert(static_cast<int>(Http::Protocol::Http3) ==
+              envoy_dynamic_module_type_http_protocol_Http3);
+
+bool envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer cluster_name,
+    envoy_dynamic_module_type_http_protocol downstream_protocol,
+    envoy_dynamic_module_type_network_filter_cluster_http_options* options_out) {
+  if (downstream_protocol < envoy_dynamic_module_type_http_protocol_Http10 ||
+      downstream_protocol > envoy_dynamic_module_type_http_protocol_Http3) {
+    return false;
+  }
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  auto* tl_cluster = filter->getFilterConfig().cluster_manager_.getThreadLocalCluster(
+      absl::string_view(cluster_name.ptr, cluster_name.length));
+  if (tl_cluster == nullptr) {
+    return false;
+  }
+  const Upstream::ClusterInfo& info = *tl_cluster->info();
+  const std::vector<Http::Protocol> protocols =
+      info.upstreamHttpProtocol(static_cast<Http::Protocol>(downstream_protocol));
+  static_assert(std::size(decltype(options_out->protocols){}) >= Http::NumProtocols);
+  options_out->protocols_size = std::min(protocols.size(), Http::NumProtocols);
+  for (size_t i = 0; i < options_out->protocols_size; ++i) {
+    options_out->protocols[i] = static_cast<envoy_dynamic_module_type_http_protocol>(protocols[i]);
+  }
+  const auto& options = info.httpProtocolOptions().upstreamHttpProtocolOptions();
+  options_out->auto_sni = options.has_value() && options->auto_sni();
+  options_out->auto_san_validation = options.has_value() && options->auto_san_validation();
+  if (options.has_value()) {
+    const std::string& header = options->override_auto_sni_header();
+    options_out->override_auto_sni_header = {const_cast<char*>(header.data()), header.size()};
+  } else {
+    options_out->override_auto_sni_header = {nullptr, 0};
+  }
+  const auto& common = info.httpProtocolOptions().commonHttpProtocolOptions();
+  options_out->max_stream_duration_ms =
+      common.has_max_stream_duration()
+          ? Envoy::DurationUtil::durationToMilliseconds(common.max_stream_duration())
+          : 0;
   return true;
 }
 
@@ -1759,11 +2553,517 @@ envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(
     envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
     envoy_dynamic_module_type_module_buffer name) {
   auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
-  if (!filter_config->load_shed_point_provider_.has_value()) {
+  if (!filter_config->overload_manager_.has_value()) {
     return nullptr;
   }
-  return filter_config->load_shed_point_provider_->getLoadShedPoint(
+  return filter_config->overload_manager_->getLoadShedPoint(
       absl::string_view(name.ptr, name.length));
+}
+
+bool envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer config_source,
+    envoy_dynamic_module_type_module_buffer route_config_name,
+    envoy_dynamic_module_type_module_buffer stat_prefix) {
+  auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (filter_config->stat_creation_frozen_ ||
+      filter_config->on_network_filter_config_route_configuration_ == nullptr) {
+    return false;
+  }
+  envoy::config::core::v3::ConfigSource source;
+  if (!source.ParseFromArray(config_source.ptr, config_source.length)) {
+    return false;
+  }
+  filter_config->route_configuration_requests_.push_back(
+      {std::move(source), std::string(route_config_name.ptr, route_config_name.length),
+       std::string(stat_prefix.ptr, stat_prefix.length)});
+  return true;
+}
+
+uint64_t envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer sds_secret_config,
+    envoy_dynamic_module_type_envoy_buffer* secret) {
+  auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (secret != nullptr) {
+    *secret = {nullptr, 0};
+  }
+  if (filter_config->on_network_filter_config_generic_secret_ == nullptr ||
+      !filter_config->main_thread_dispatcher_.isThreadSafe()) {
+    return 0;
+  }
+  envoy::extensions::transport_sockets::tls::v3::SdsSecretConfig secret_config;
+  if (sds_secret_config.ptr == nullptr ||
+      !secret_config.ParseFromArray(sds_secret_config.ptr, sds_secret_config.length)) {
+    return 0;
+  }
+  // While the module creates its configuration, the listener waits for the secret.
+  const uint64_t id = filter_config->next_generic_secret_subscription_id_;
+  auto subscription =
+      filter_config->subscribeGenericSecret(id, secret_config, filter_config->init_manager_);
+  if (!subscription.ok()) {
+    ENVOY_LOG_TO_LOGGER(Envoy::Logger::Registry::getLog(Envoy::Logger::Id::dynamic_modules), error,
+                        "dynamic module failed to subscribe to the generic secret '{}': {}",
+                        secret_config.name(), subscription.status().message());
+    return 0;
+  }
+  filter_config->next_generic_secret_subscription_id_++;
+  if (secret != nullptr) {
+    const std::string& current = subscription.value()->secret();
+    *secret = {current.data(), current.size()};
+  }
+  return id;
+}
+
+void envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t subscription_id) {
+  auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (!filter_config->main_thread_dispatcher_.isThreadSafe()) {
+    return;
+  }
+  filter_config->generic_secret_subscriptions_.erase(subscription_id);
+}
+
+// -----------------------------------------------------------------------------
+// Network Filter Config - Thread-Local gRPC Streams and Timers
+// -----------------------------------------------------------------------------
+
+bool envoy_dynamic_module_callback_network_filter_config_start_grpc_stream(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer grpc_service,
+    envoy_dynamic_module_type_module_buffer service_full_name,
+    envoy_dynamic_module_type_module_buffer method_name,
+    envoy_dynamic_module_type_module_buffer retry_policy, uint64_t* stream_id) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (config->on_network_filter_config_grpc_stream_message_ == nullptr ||
+      config->on_network_filter_config_grpc_stream_close_ == nullptr) {
+    return false;
+  }
+  OptRef<ConfigThreadState> state = config->threadState();
+  if (!state.has_value()) {
+    return false;
+  }
+  envoy::config::core::v3::GrpcService service;
+  if (!service.ParseFromArray(grpc_service.ptr, static_cast<int>(grpc_service.length))) {
+    return false;
+  }
+  Http::AsyncClient::StreamOptions options;
+  if (retry_policy.length > 0) {
+    envoy::config::core::v3::RetryPolicy policy;
+    if (!policy.ParseFromArray(retry_policy.ptr, static_cast<int>(retry_policy.length))) {
+      return false;
+    }
+    // As the gRPC access loggers retry the start of their streams.
+    options.setBufferBodyForRetry(true);
+    options.setRetryPolicy(Http::Utility::convertCoreToRouteRetryPolicy(policy, "connect-failure"));
+  }
+  ConfigThreadState::ModuleCall call(*state);
+  auto client = config->cluster_manager_.grpcAsyncClientManager().getOrCreateRawAsyncClient(
+      service, *config->root_stats_scope_, true);
+  if (!client.ok()) {
+    return false;
+  }
+  const uint64_t id = config->next_thread_object_id_++;
+  auto owned = std::make_unique<ConfigThreadState::Stream>(*state, id);
+  ConfigThreadState::Stream& stream = *owned;
+  stream.client_ = std::move(*client);
+  state->streams_.emplace(id, std::move(owned));
+  Grpc::RawAsyncStream* started = stream.client_->startRaw(
+      absl::string_view(service_full_name.ptr, service_full_name.length),
+      absl::string_view(method_name.ptr, method_name.length), stream, options);
+  if (started == nullptr) {
+    // What the stream reported as it failed is not the module's to see.
+    *stream.live_ = false;
+    state->remove(id);
+    return false;
+  }
+  // A stream that closed as it started is already out of the thread's streams, and its close
+  // comes from the event loop.
+  if (state->streams_.contains(id)) {
+    stream.stream_ = started;
+  }
+  *stream_id = id;
+  return true;
+}
+
+namespace {
+
+// The open gRPC stream of the calling thread with the ID.
+ConfigThreadState::Stream* threadGrpcStream(DynamicModuleNetworkFilterConfig& config,
+                                            uint64_t stream_id) {
+  OptRef<ConfigThreadState> state = config.threadState();
+  if (!state.has_value()) {
+    return nullptr;
+  }
+  auto it = state->streams_.find(stream_id);
+  if (it == state->streams_.end() || it->second->stream_ == nullptr) {
+    return nullptr;
+  }
+  return it->second.get();
+}
+
+} // namespace
+
+bool envoy_dynamic_module_callback_network_filter_config_send_grpc_stream_message(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t stream_id, envoy_dynamic_module_type_module_buffer message, bool end_stream) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  ConfigThreadState::Stream* stream = threadGrpcStream(*config, stream_id);
+  if (stream == nullptr) {
+    return false;
+  }
+  ConfigThreadState::ModuleCall call(stream->parent_);
+  stream->stream_->sendMessageRaw(std::make_unique<Buffer::OwnedImpl>(message.ptr, message.length),
+                                  end_stream);
+  return true;
+}
+
+bool envoy_dynamic_module_callback_network_filter_config_grpc_stream_above_high_watermark(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t stream_id) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  ConfigThreadState::Stream* stream = threadGrpcStream(*config, stream_id);
+  return stream != nullptr && stream->stream_->isAboveWriteBufferHighWatermark();
+}
+
+uint64_t envoy_dynamic_module_callback_network_filter_config_timer_new(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (config->on_network_filter_config_timer_ == nullptr) {
+    return 0;
+  }
+  OptRef<ConfigThreadState> state = config->threadState();
+  if (!state.has_value()) {
+    return 0;
+  }
+  const uint64_t id = config->next_thread_object_id_++;
+  ConfigThreadState* thread_state = &state.ref();
+  state->timers_.emplace(id, state->dispatcher_.createTimer([thread_state, id]() {
+    thread_state->deliver(nullptr, [id](DynamicModuleNetworkFilterConfig& config) {
+      config.on_network_filter_config_timer_(config.in_module_config_, id);
+    });
+  }));
+  return id;
+}
+
+namespace {
+
+// The timer of the calling thread with the ID.
+Event::Timer* threadTimer(DynamicModuleNetworkFilterConfig& config, uint64_t timer_id) {
+  OptRef<ConfigThreadState> state = config.threadState();
+  if (!state.has_value()) {
+    return nullptr;
+  }
+  auto it = state->timers_.find(timer_id);
+  return it == state->timers_.end() ? nullptr : it->second.get();
+}
+
+} // namespace
+
+void envoy_dynamic_module_callback_network_filter_config_timer_enable(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t timer_id, uint64_t delay_ms) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (Event::Timer* timer = threadTimer(*config, timer_id); timer != nullptr) {
+    timer->enableTimer(std::chrono::milliseconds(delay_ms));
+  }
+}
+
+void envoy_dynamic_module_callback_network_filter_config_timer_disable(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t timer_id) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (Event::Timer* timer = threadTimer(*config, timer_id); timer != nullptr) {
+    timer->disableTimer();
+  }
+}
+
+void envoy_dynamic_module_callback_network_filter_config_timer_delete(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    uint64_t timer_id) {
+  auto* config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  OptRef<ConfigThreadState> state = config->threadState();
+  if (!state.has_value()) {
+    return;
+  }
+  auto it = state->timers_.find(timer_id);
+  if (it == state->timers_.end()) {
+    return;
+  }
+  // The timer may be the one whose event is being delivered: it is destroyed after.
+  it->second->disableTimer();
+  state->dispatcher_.post([timer = std::move(it->second)]() {});
+  state->timers_.erase(it);
+}
+
+// -----------------------------------------------------------------------------
+// Tracing ABI Callbacks
+// -----------------------------------------------------------------------------
+
+namespace {
+
+// The headers of a request as the trace context of a tracer. The headers are the module's and are
+// read where they are, and what the tracer changes of them is kept for the module to apply.
+class ModuleTraceContext : public Tracing::TraceContext {
+public:
+  using Changes = std::deque<DynamicModuleNetworkFilter::TraceContextChange>;
+
+  ModuleTraceContext(const envoy_dynamic_module_type_module_http_header* headers, size_t size,
+                     Changes& changes)
+      : headers_(headers), size_(headers == nullptr ? 0 : size), changes_(changes) {
+    changes_.clear();
+  }
+
+  // Tracing::TraceContext
+  absl::string_view protocol() const override { return get(":protocol").value_or(""); }
+  absl::string_view host() const override { return get(":authority").value_or(""); }
+  absl::string_view path() const override { return get(":path").value_or(""); }
+  absl::string_view method() const override { return get(":method").value_or(""); }
+  void forEach(IterateCallback callback) const override {
+    for (size_t i = 0; i < size_; i++) {
+      if (lastChange(key(i)) == nullptr && !callback(key(i), value(i))) {
+        return;
+      }
+    }
+    for (const auto& change : changes_) {
+      if (!change.removed && lastChange(change.key) == &change &&
+          !callback(change.key, change.value)) {
+        return;
+      }
+    }
+  }
+  std::optional<absl::string_view> get(absl::string_view key) const override {
+    if (const auto* change = lastChange(key); change != nullptr) {
+      return change->removed ? std::nullopt : std::make_optional<absl::string_view>(change->value);
+    }
+    for (size_t i = 0; i < size_; i++) {
+      if (absl::EqualsIgnoreCase(this->key(i), key)) {
+        return value(i);
+      }
+    }
+    return std::nullopt;
+  }
+  void set(absl::string_view key, absl::string_view value) override {
+    changes_.push_back({absl::AsciiStrToLower(key), std::string(value), false});
+  }
+  void remove(absl::string_view key) override {
+    changes_.push_back({absl::AsciiStrToLower(key), std::string(), true});
+  }
+
+private:
+  absl::string_view key(size_t i) const { return {headers_[i].key_ptr, headers_[i].key_length}; }
+  absl::string_view value(size_t i) const {
+    return {headers_[i].value_ptr, headers_[i].value_length};
+  }
+  const DynamicModuleNetworkFilter::TraceContextChange* lastChange(absl::string_view key) const {
+    for (auto it = changes_.rbegin(); it != changes_.rend(); ++it) {
+      if (absl::EqualsIgnoreCase(it->key, key)) {
+        return &*it;
+      }
+    }
+    return nullptr;
+  }
+
+  const envoy_dynamic_module_type_module_http_header* const headers_;
+  const size_t size_;
+  Changes& changes_;
+};
+
+// What a tracer reads of the tracing configuration of a request. The module sets the tags and
+// the operation of its spans itself.
+class ModuleTracingConfig : public Tracing::Config {
+public:
+  ModuleTracingConfig(bool egress, bool spawn_upstream_span)
+      : egress_(egress), spawn_upstream_span_(spawn_upstream_span) {}
+
+  // Tracing::Config
+  Tracing::OperationName operationName() const override {
+    return egress_ ? Tracing::OperationName::Egress : Tracing::OperationName::Ingress;
+  }
+  bool spawnUpstreamSpan() const override { return spawn_upstream_span_; }
+  void modifySpan(Tracing::Span&, bool) const override {}
+  bool verbose() const override { return false; }
+  uint32_t maxPathTagLength() const override { return Tracing::DefaultMaxPathTagLength; }
+  bool noContextPropagation() const override { return false; }
+
+private:
+  const bool egress_;
+  const bool spawn_upstream_span_;
+};
+
+// The time source of the stream info that a tracer starts a span from: the request started when
+// the module says it did.
+class SpanStartTimeSource : public Envoy::TimeSource {
+public:
+  SpanStartTimeSource(Envoy::TimeSource& time_source, Envoy::SystemTime start_time)
+      : time_source_(time_source), start_time_(start_time) {}
+
+  // TimeSource
+  Envoy::SystemTime systemTime() override { return start_time_; }
+  MonotonicTime monotonicTime() override { return time_source_.monotonicTime(); }
+
+private:
+  Envoy::TimeSource& time_source_;
+  const Envoy::SystemTime start_time_;
+};
+
+// A time in nanoseconds since the Unix epoch, or now for 0.
+void spanTime(DynamicModuleNetworkFilter& filter, uint64_t time_ns, Envoy::SystemTime& out) {
+  if (time_ns == 0) {
+    out = filter.connection().dispatcher().timeSource().systemTime();
+    return;
+  }
+  out = Envoy::SystemTime(
+      std::chrono::duration_cast<Envoy::SystemTime::duration>(std::chrono::nanoseconds(time_ns)));
+}
+
+bool toTraceReason(envoy_dynamic_module_type_network_filter_trace_reason reason,
+                   Tracing::Reason& out) {
+  switch (reason) {
+  case envoy_dynamic_module_type_network_filter_trace_reason_NotTraceable:
+    out = Tracing::Reason::NotTraceable;
+    return true;
+  case envoy_dynamic_module_type_network_filter_trace_reason_HealthCheck:
+    out = Tracing::Reason::HealthCheck;
+    return true;
+  case envoy_dynamic_module_type_network_filter_trace_reason_Sampling:
+    out = Tracing::Reason::Sampling;
+    return true;
+  case envoy_dynamic_module_type_network_filter_trace_reason_ServiceForced:
+    out = Tracing::Reason::ServiceForced;
+    return true;
+  case envoy_dynamic_module_type_network_filter_trace_reason_ClientForced:
+    out = Tracing::Reason::ClientForced;
+    return true;
+  }
+  return false;
+}
+
+bool validTraceHeaders(const envoy_dynamic_module_type_module_http_header* headers, size_t size) {
+  if (headers == nullptr) {
+    return size == 0;
+  }
+  return std::all_of(headers, headers + size, [](const auto& header) {
+    return (header.key_ptr != nullptr || header.key_length == 0) &&
+           (header.value_ptr != nullptr || header.value_length == 0);
+  });
+}
+
+} // namespace
+
+bool envoy_dynamic_module_callback_network_filter_config_set_tracer(
+    envoy_dynamic_module_type_network_filter_config_envoy_ptr filter_config_envoy_ptr,
+    envoy_dynamic_module_type_module_buffer provider) {
+  auto* filter_config = static_cast<DynamicModuleNetworkFilterConfig*>(filter_config_envoy_ptr);
+  if (filter_config->stat_creation_frozen_ || !isValidModuleBuffer(provider)) {
+    return false;
+  }
+  envoy::config::trace::v3::Tracing_Http tracer;
+  if (!tracer.ParseFromArray(provider.ptr, provider.length)) {
+    return false;
+  }
+  filter_config->tracer_request_ = std::move(tracer);
+  return true;
+}
+
+envoy_dynamic_module_type_child_span_module_ptr
+envoy_dynamic_module_callback_network_filter_start_span(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    const envoy_dynamic_module_type_module_http_header* request_headers,
+    size_t request_headers_size, bool egress, bool spawn_upstream_span, bool traced,
+    envoy_dynamic_module_type_network_filter_trace_reason reason, uint64_t start_time_ns) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const bool valid_headers = validTraceHeaders(request_headers, request_headers_size);
+  ModuleTraceContext trace_context(request_headers, valid_headers ? request_headers_size : 0,
+                                   filter->traceContextChanges());
+  const Tracing::TracerSharedPtr& tracer = filter->getFilterConfig().tracer_;
+  Tracing::Reason trace_reason;
+  if (tracer == nullptr || !valid_headers || !toTraceReason(reason, trace_reason)) {
+    return nullptr;
+  }
+  const ModuleTracingConfig config(egress, spawn_upstream_span);
+  Network::Connection& connection = filter->connection();
+  Envoy::SystemTime start_time;
+  spanTime(*filter, start_time_ns, start_time);
+  SpanStartTimeSource time_source(connection.dispatcher().timeSource(), start_time);
+  const StreamInfo::StreamInfoImpl stream_info(time_source,
+                                               connection.connectionInfoProviderSharedPtr(),
+                                               StreamInfo::FilterState::LifeSpan::FilterChain);
+  return tracer->startSpan(config, trace_context, stream_info, {trace_reason, traced}).release();
+}
+
+size_t envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr) {
+  return static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr)->traceContextChanges().size();
+}
+
+size_t envoy_dynamic_module_callback_network_filter_get_trace_context_changes(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_envoy_http_header* changes_out) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  if (changes_out == nullptr) {
+    return 0;
+  }
+  size_t i = 0;
+  for (const auto& change : filter->traceContextChanges()) {
+    changes_out[i].key_ptr = const_cast<char*>(change.key.data());
+    changes_out[i].key_length = change.key.size();
+    changes_out[i].value_ptr = change.removed ? nullptr : const_cast<char*>(change.value.data());
+    changes_out[i].value_length = change.removed ? 0 : change.value.size();
+    i++;
+  }
+  return i;
+}
+
+void envoy_dynamic_module_callback_network_filter_span_log(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_span_envoy_ptr span_ptr, uint64_t timestamp_ns,
+    envoy_dynamic_module_type_module_buffer event) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  if (span_ptr == nullptr || !isValidModuleBuffer(event)) {
+    return;
+  }
+  Envoy::SystemTime timestamp;
+  spanTime(*filter, timestamp_ns, timestamp);
+  static_cast<Tracing::Span*>(span_ptr)->log(timestamp, std::string(event.ptr, event.length));
+}
+
+envoy_dynamic_module_type_child_span_module_ptr
+envoy_dynamic_module_callback_network_filter_span_spawn_child(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_span_envoy_ptr span_ptr, bool egress, bool spawn_upstream_span,
+    envoy_dynamic_module_type_module_buffer name, uint64_t start_time_ns) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  if (span_ptr == nullptr || !isValidModuleBuffer(name)) {
+    return nullptr;
+  }
+  const ModuleTracingConfig config(egress, spawn_upstream_span);
+  Envoy::SystemTime start_time;
+  spanTime(*filter, start_time_ns, start_time);
+  return static_cast<Tracing::Span*>(span_ptr)
+      ->spawnChild(config, std::string(name.ptr, name.length), start_time)
+      .release();
+}
+
+bool envoy_dynamic_module_callback_network_filter_span_inject_context(
+    envoy_dynamic_module_type_network_filter_envoy_ptr filter_envoy_ptr,
+    envoy_dynamic_module_type_span_envoy_ptr span_ptr,
+    const envoy_dynamic_module_type_module_http_header* request_headers,
+    size_t request_headers_size, uint64_t connection_id) {
+  auto* filter = static_cast<DynamicModuleNetworkFilter*>(filter_envoy_ptr);
+  const bool valid_headers = validTraceHeaders(request_headers, request_headers_size);
+  ModuleTraceContext trace_context(request_headers, valid_headers ? request_headers_size : 0,
+                                   filter->traceContextChanges());
+  auto* span = static_cast<Tracing::Span*>(span_ptr);
+  if (span == nullptr || !valid_headers) {
+    return false;
+  }
+  const Upstream::HostDescriptionConstSharedPtr host =
+      connection_id == 0 ? nullptr : filter->upstreamHostForResults(connection_id);
+  const Tracing::UpstreamContext upstream(host.get(), host == nullptr ? nullptr : &host->cluster());
+  span->injectContext(trace_context, upstream);
+  return true;
 }
 
 // -----------------------------------------------------------------------------

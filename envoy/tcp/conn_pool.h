@@ -80,6 +80,13 @@ public:
    */
   virtual void addUpstreamCallbacks(ConnectionPool::UpstreamCallbacks& callback) PURE;
 
+  /**
+   * @return whether the pool started draining the connection, for example when its
+   * max_connection_duration passed or its host went away, so that it is closed once released
+   * instead of being handed out again.
+   */
+  virtual bool draining() const { return false; }
+
 protected:
   /**
    * @return ConnectionState* pointer to the current ConnectionState or nullptr if not set

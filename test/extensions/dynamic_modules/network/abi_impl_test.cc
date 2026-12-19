@@ -8,6 +8,7 @@
 
 #include "source/common/http/message_impl.h"
 #include "source/common/network/address_impl.h"
+#include "source/common/network/proxy_protocol_filter_state.h"
 #include "source/common/router/string_accessor_impl.h"
 #include "source/common/stats/isolated_store_impl.h"
 #include "source/common/stream_info/stream_info_impl.h"
@@ -21,6 +22,7 @@
 #include "test/mocks/http/mocks.h"
 #include "test/mocks/network/mocks.h"
 #include "test/mocks/server/overload_manager.h"
+#include "test/mocks/server/server_factory_context.h"
 #include "test/mocks/ssl/mocks.h"
 #include "test/mocks/stream_info/mocks.h"
 #include "test/mocks/upstream/cluster_info.h"
@@ -239,6 +241,50 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetReadBufferChunksEmptyBuffer
   EXPECT_EQ(0, total_length);
 
   filter_->setCurrentReadBufferForTest(nullptr);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, TakeReadBufferKeepsTheChunksWhereTheyAre) {
+  bool released = false;
+  Buffer::BufferFragmentImpl fragment(
+      "world", 5,
+      [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) { released = true; });
+  Buffer::OwnedImpl buffer;
+  buffer.appendSliceForTest("hello ");
+  buffer.appendSliceForTest("big ");
+  buffer.addBufferFragment(fragment);
+  filter_->setCurrentReadBufferForTest(&buffer);
+  ASSERT_EQ(3,
+            envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks_size(filterPtr()));
+  std::vector<envoy_dynamic_module_type_envoy_buffer> chunks(3);
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks(filterPtr(),
+                                                                                  chunks.data()));
+
+  std::vector<envoy_dynamic_module_type_network_slice> slices(3);
+  EXPECT_EQ(2, envoy_dynamic_module_callback_network_filter_take_read_slices(filterPtr(), 0,
+                                                                             slices.data(), 2));
+  EXPECT_EQ(5, buffer.length());
+  EXPECT_EQ(1, envoy_dynamic_module_callback_network_filter_take_read_slices(filterPtr(), 0,
+                                                                             slices.data() + 2, 4));
+  EXPECT_EQ(0, buffer.length());
+  EXPECT_EQ(0, envoy_dynamic_module_callback_network_filter_take_read_slices(filterPtr(), 0,
+                                                                             slices.data(), 3));
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(chunks[i].ptr, slices[i].data.ptr);
+    EXPECT_EQ(chunks[i].length, slices[i].data.length);
+  }
+  EXPECT_EQ("hello ", absl::string_view(slices[0].data.ptr, slices[0].data.length));
+  EXPECT_EQ("world", absl::string_view(slices[2].data.ptr, slices[2].data.length));
+  for (const auto& slice : slices) {
+    envoy_dynamic_module_callback_network_slice_release(slice.handle);
+  }
+  EXPECT_TRUE(released);
+  filter_->setCurrentReadBufferForTest(nullptr);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, TakeReadBufferNullBuffer) {
+  envoy_dynamic_module_type_network_slice slice;
+  EXPECT_EQ(
+      0, envoy_dynamic_module_callback_network_filter_take_read_slices(filterPtr(), 0, &slice, 1));
 }
 
 // =============================================================================
@@ -585,6 +631,697 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataNullCallbacks) 
                                                                  buf, false);
 }
 
+namespace {
+int owned_releases = 0;
+void countOwnedRelease(void* ctx) { owned_releases += *static_cast<int*>(ctx); }
+// Whether a slice of `buffer` lies in `data`, the module's memory.
+bool refersTo(const Buffer::Instance& buffer, absl::string_view data) {
+  for (const Buffer::RawSlice& slice : buffer.getRawSlices()) {
+    const char* mem = static_cast<const char*>(slice.mem_);
+    if (mem >= data.data() && mem < data.data() + data.size()) {
+      return true;
+    }
+  }
+  return false;
+}
+} // namespace
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataOwnedKeepsTheModuleMemory) {
+  const std::string data(20000, 'x');
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer buf = {data.data(), data.size()};
+  envoy_dynamic_module_type_module_buffer empty = {nullptr, 0};
+
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &empty, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+
+  // Without a release, the module's memory is copied.
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data, buffer.toString());
+        EXPECT_FALSE(refersTo(buffer, data));
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(filterPtr(), 0, &buf, 1,
+                                                                        nullptr, nullptr, false));
+
+  // The pieces go in one write, in order, and the release comes once the last is done with.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {data.data() + 1000, data.size() - 1000}, {nullptr, 0}, {data.data(), 1000}};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data.size(), buffer.length());
+        const Buffer::RawSliceVector slices = buffer.getRawSlices();
+        ASSERT_EQ(2, slices.size());
+        EXPECT_EQ(data.data() + 1000, slices[0].mem_);
+        EXPECT_EQ(data.data(), slices[1].mem_);
+        Buffer::OwnedImpl kept;
+        kept.move(buffer, data.size() - 1000);
+        buffer.drain(buffer.length());
+        EXPECT_EQ(0, owned_releases);
+        kept.drain(kept.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 3, countOwnedRelease, &ctx, true));
+  EXPECT_EQ(1, owned_releases);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataOwnedCopiesShortPieces) {
+  std::string data(1000, 'x');
+  for (size_t i = 0; i < data.size(); ++i) {
+    data[i] = 'a' + i % 26;
+  }
+  int ctx = 1;
+  owned_releases = 0;
+
+  // A piece shorter than 512 bytes is copied, and a longer one is referred to until it is done
+  // with.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {data.data(), 9}, {data.data() + 9, 512}, {data.data() + 521, 479}};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data, buffer.toString());
+        const Buffer::RawSliceVector slices = buffer.getRawSlices();
+        ASSERT_EQ(3, slices.size());
+        EXPECT_NE(data.data(), slices[0].mem_);
+        EXPECT_EQ(data.data() + 9, slices[1].mem_);
+        EXPECT_NE(data.data() + 521, slices[2].mem_);
+        buffer.drain(9);
+        EXPECT_EQ(0, owned_releases);
+        buffer.drain(512);
+        EXPECT_EQ(1, owned_releases);
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 3, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+
+  // Short pieces go together, and with nothing referred to, the release comes before the return.
+  envoy_dynamic_module_type_module_buffer short_pieces[] = {{data.data(), 9},
+                                                            {data.data() + 9, 511}};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(2, owned_releases);
+        EXPECT_EQ(data.substr(0, 520), buffer.toString());
+        EXPECT_EQ(1, buffer.getRawSlices().size());
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, short_pieces, 2, countOwnedRelease, &ctx, true));
+  EXPECT_EQ(2, owned_releases);
+
+  // Without a release, a longer piece is copied too.
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data, buffer.toString());
+        EXPECT_FALSE(refersTo(buffer, data));
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(filterPtr(), 0, pieces, 3,
+                                                                        nullptr, nullptr, false));
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data.substr(0, 520), buffer.toString());
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, short_pieces, 2, nullptr, nullptr, false));
+  EXPECT_EQ(2, owned_releases);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest,
+       InjectWriteDataOwnedCopiesBetweenLongPiecesTogether) {
+  const std::string one(600, '1');
+  const std::string two(600, '2');
+  const std::string heads = "abcdefgh";
+  int ctx = 1;
+  owned_releases = 0;
+
+  // The short pieces between the long ones are one copy, those before and after them copies of
+  // their own, and the module's memory goes back once the long pieces are done with, while the
+  // copy between them lives on.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {heads.data(), 1},     {one.data(), 600}, {heads.data() + 1, 2}, {nullptr, 0},
+      {heads.data() + 3, 3}, {two.data(), 600}, {heads.data() + 6, 2},
+  };
+  Buffer::OwnedImpl kept;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ("a" + one + "bcdef" + two + "gh", buffer.toString());
+        const Buffer::RawSliceVector slices = buffer.getRawSlices();
+        ASSERT_EQ(5, slices.size());
+        EXPECT_EQ(one.data(), slices[1].mem_);
+        EXPECT_EQ(5, slices[2].len_);
+        EXPECT_NE(heads.data() + 1, slices[2].mem_);
+        EXPECT_EQ(two.data(), slices[3].mem_);
+        buffer.drain(1);
+        kept.move(buffer, 600 + 5);
+        buffer.drain(600);
+        EXPECT_EQ(0, owned_releases);
+        EXPECT_EQ("gh", buffer.toString());
+        buffer.drain(2);
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 7, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+  kept.drain(600);
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ("bcdef", kept.toString());
+  kept.drain(5);
+  EXPECT_EQ(1, owned_releases);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataOwnedNeedsWriteCallbacks) {
+  auto filter = std::make_shared<DynamicModuleNetworkFilter>(filter_config_);
+  filter->initializeReadFilterCallbacks(read_callbacks_);
+  filter->setCallbacksForTest(nullptr);
+  char data[] = "test";
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer buf = {data, 4};
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      static_cast<void*>(filter.get()), 0, &buf, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedMovesPiecesOfTheRead) {
+  const std::string one(600, '1');
+  const std::string two(600, '2');
+  const std::string three(600, '3');
+  const std::string own(600, '<');
+  const std::string middle = two + "-" + two + " tail";
+  bool shared_released = false;
+  Buffer::BufferFragmentImpl shared(
+      middle.data(), middle.size(),
+      [&shared_released](const void*, size_t, const Buffer::BufferFragmentImpl*) {
+        shared_released = true;
+      });
+  Buffer::OwnedImpl read;
+  read.appendSliceForTest("HEAD " + one);
+  read.addBufferFragment(shared);
+  read.appendSliceForTest(three);
+  read.appendSliceForTest("next");
+  const Buffer::RawSliceVector chunks = read.getRawSlices();
+  ASSERT_EQ(4, chunks.size());
+  const auto at = [&chunks](size_t chunk, size_t offset) {
+    return static_cast<const char*>(chunks[chunk].mem_) + offset;
+  };
+  int ctx = 1;
+  owned_releases = 0;
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // The end of a chunk moves as it is, the start of one is shared with the read, which keeps the
+  // rest, and the module's pieces go between them.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {own.data(), 600}, {at(0, 5), 600}, {own.data(), 600}, {at(1, 0), 600},
+      {at(1, 601), 600}, {nullptr, 0},    {at(2, 0), 600},
+  };
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 7, countOwnedRelease, &ctx, false));
+  filter_->setCurrentReadBufferForTest(nullptr);
+
+  EXPECT_EQ(own + one + own + two + two + three, written.toString());
+  const Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(6, slices.size());
+  EXPECT_EQ(own.data(), slices[0].mem_);
+  EXPECT_EQ(at(0, 5), slices[1].mem_);
+  EXPECT_EQ(own.data(), slices[2].mem_);
+  EXPECT_EQ(at(1, 0), slices[3].mem_);
+  EXPECT_EQ(at(1, 601), slices[4].mem_);
+  EXPECT_EQ(at(2, 0), slices[5].mem_);
+  EXPECT_EQ("next", read.toString());
+  EXPECT_EQ(at(3, 0), read.getRawSlices()[0].mem_);
+
+  // The shared chunk lives until the write is done with its parts, and the module's pieces are
+  // released together after the last of them.
+  EXPECT_FALSE(shared_released);
+  written.drain(written.length() - 600);
+  EXPECT_TRUE(shared_released);
+  EXPECT_EQ(1, owned_releases);
+  written.drain(written.length());
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedLeavesTheRestOfAChunk) {
+  const std::string data = std::string(600, 'a') + std::string(600, 'b') + std::string(600, 'c');
+  bool released = false;
+  Buffer::BufferFragmentImpl fragment(
+      data.data(), data.size(),
+      [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) { released = true; });
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(fragment);
+  const char* chunk = static_cast<const char*>(read.getRawSlices()[0].mem_);
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // Without pieces of the module's, there is nothing to release: the release comes before the call
+  // returns.
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer piece = {chunk + 600, 600};
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, true));
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(std::string(600, 'b'), written.toString());
+  EXPECT_EQ(chunk + 600, written.getRawSlices()[0].mem_);
+  EXPECT_EQ(std::string(600, 'c'), read.toString());
+  EXPECT_EQ(chunk + 1200, read.getRawSlices()[0].mem_);
+  written.drain(600);
+  EXPECT_FALSE(released);
+
+  owned_releases = 0;
+  piece = {chunk + 1200, 600};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(0, read.length());
+  EXPECT_EQ(std::string(600, 'c'), written.toString());
+  EXPECT_FALSE(released);
+  written.drain(600);
+  EXPECT_TRUE(released);
+  filter_->setCurrentReadBufferForTest(nullptr);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedSharesAChunkAmongItsPieces) {
+  const std::string a(600, 'a');
+  const std::string b(600, 'b');
+  const std::string c(600, 'c');
+  const std::string n(600, 'n');
+  // Pieces between frame heads, and a short one, as a read of several frames has them.
+  const std::string data = "h1" + a + "h2" + "short" + b + "h3" + c + "xy";
+  int released = 0;
+  Buffer::BufferFragmentImpl fragment(
+      data.data(), data.size(),
+      [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) { ++released; });
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(fragment);
+  read.appendSliceForTest("<" + n + ">");
+  const char* chunk = static_cast<const char*>(read.getRawSlices()[0].mem_);
+  const char* next = static_cast<const char*>(read.getRawSlices()[1].mem_);
+  const std::string own = "[]";
+  int ctx = 1;
+  owned_releases = 0;
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // The long pieces of a chunk are parts of its slice, the short ones copies, and the read keeps
+  // what follows the last part.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {chunk + 2, 600},   {own.data(), 1},     {chunk + 604, 5},
+      {chunk + 609, 600}, {own.data() + 1, 1}, {chunk + 1211, 600},
+  };
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .Times(2)
+      .WillRepeatedly([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 6, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(a + "[short" + b + "]" + c, written.toString());
+  Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(5, slices.size());
+  EXPECT_EQ(chunk + 2, slices[0].mem_);
+  EXPECT_EQ(chunk + 609, slices[2].mem_);
+  EXPECT_EQ(chunk + 1211, slices[4].mem_);
+  EXPECT_EQ("xy<" + n + ">", read.toString());
+  EXPECT_EQ(chunk + 1811, read.getRawSlices()[0].mem_);
+
+  // Short pieces of what the read kept are copied out of it, and the next chunk is shared in turn.
+  envoy_dynamic_module_type_module_buffer more[] = {
+      {chunk + 1811, 1}, {chunk + 1812, 1}, {next + 1, 600}};
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, more, 3, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(2, owned_releases);
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(a + "[short" + b + "]" + c + "xy" + n, written.toString());
+  slices = written.getRawSlices();
+  ASSERT_EQ(7, slices.size());
+  EXPECT_EQ(next + 1, slices[6].mem_);
+  EXPECT_EQ(">", read.toString());
+  EXPECT_EQ(next + 601, read.getRawSlices()[0].mem_);
+
+  // The chunk goes back once the last of its parts is done with.
+  written.drain(written.length() - 600 - 2 - 600);
+  EXPECT_EQ(0, released);
+  written.drain(600);
+  EXPECT_EQ(1, released);
+  written.drain(written.length());
+  read.drain(read.length());
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedSharesAChunkToItsEnd) {
+  const std::string a(600, 'a');
+  const std::string b(600, 'b');
+  const std::string g(600, 'g');
+  const std::string data = "x" + a + "y" + b;
+  int released = 0;
+  Buffer::BufferFragmentImpl fragment(
+      data.data(), data.size(),
+      [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) { ++released; });
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(fragment);
+  read.appendSliceForTest("f" + g + "ij");
+  const char* chunk = static_cast<const char*>(read.getRawSlices()[0].mem_);
+  const char* next = static_cast<const char*>(read.getRawSlices()[1].mem_);
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // When the last piece of a chunk ends where it does, the read keeps nothing of it.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {chunk + 1, 600}, {chunk + 602, 600}, {next + 1, 600}};
+  Buffer::OwnedImpl written;
+  int ctx = 1;
+  owned_releases = 0;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 3, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(a + b + g, written.toString());
+  const Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(3, slices.size());
+  EXPECT_EQ(chunk + 1, slices[0].mem_);
+  EXPECT_EQ(chunk + 602, slices[1].mem_);
+  EXPECT_EQ(next + 1, slices[2].mem_);
+  EXPECT_EQ("ij", read.toString());
+  EXPECT_EQ(next + 601, read.getRawSlices()[0].mem_);
+
+  written.drain(600);
+  EXPECT_EQ(0, released);
+  written.drain(600);
+  EXPECT_EQ(1, released);
+  written.drain(written.length());
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedCopiesBetweenMovedPieces) {
+  const std::string a(600, 'a');
+  const std::string b(600, 'b');
+  int released = 0;
+  const std::string first = "x" + a;
+  Buffer::BufferFragmentImpl fragment(
+      first.data(), first.size(),
+      [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) { ++released; });
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(fragment);
+  read.appendSliceForTest("yz" + b);
+  const char* chunk = static_cast<const char*>(read.getRawSlices()[0].mem_);
+  const char* next = static_cast<const char*>(read.getRawSlices()[1].mem_);
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // A short piece of the read between two that move is copied out of it, even without pieces of
+  // the module's to release, and the module's short pieces go with it.
+  const std::string own = "-";
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {chunk + 1, 600}, {own.data(), 1}, {next, 2}, {next + 2, 600}};
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  int ctx = 1;
+  owned_releases = 0;
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 4, countOwnedRelease, &ctx, true));
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(0, read.length());
+  EXPECT_EQ(a + "-yz" + b, written.toString());
+  const Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(3, slices.size());
+  EXPECT_EQ(chunk + 1, slices[0].mem_);
+  EXPECT_EQ(3, slices[1].len_);
+  EXPECT_EQ(next + 2, slices[2].mem_);
+  written.drain(600);
+  EXPECT_EQ(1, released);
+  written.drain(written.length());
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedTellsPiecesBetweenChunks) {
+  // The module's pieces lie between and after the chunks of the read in memory.
+  std::string memory(4000, 0);
+  for (size_t i = 0; i < memory.size(); ++i) {
+    memory[i] = static_cast<char>('a' + (i / 100) % 26);
+  }
+  const char* m = memory.data();
+  int released = 0;
+  const auto release = [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) {
+    ++released;
+  };
+  Buffer::BufferFragmentImpl first(m, 600, release);
+  Buffer::BufferFragmentImpl second(m + 2000, 600, release);
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(first);
+  read.addBufferFragment(second);
+  filter_->setCurrentReadBufferForTest(&read);
+  int ctx = 1;
+
+  // A piece that reaches into a chunk is not the module's, even next to its pieces between chunks.
+  envoy_dynamic_module_type_module_buffer into_chunk[] = {{m + 1000, 9}, {m + 1990, 20}};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, testing::_)).Times(0);
+  owned_releases = 0;
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, into_chunk, 2, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+  EXPECT_EQ(1200, read.length());
+  testing::Mock::VerifyAndClearExpectations(&write_callbacks_);
+
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {m + 1000, 9}, {m, 600}, {m + 1500, 9}, {m + 1600, 9}, {m + 2000, 600}, {m + 3000, 4}};
+  std::string expected;
+  for (const auto& piece : pieces) {
+    expected.append(static_cast<const char*>(piece.ptr), piece.length);
+  }
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 6, countOwnedRelease, &ctx, false));
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(0, read.length());
+  EXPECT_EQ(expected, written.toString());
+  const Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(5, slices.size());
+  EXPECT_EQ(m, slices[1].mem_);
+  EXPECT_EQ(18, slices[2].len_);
+  EXPECT_EQ(m + 2000, slices[3].mem_);
+  written.drain(written.length());
+  EXPECT_EQ(2, released);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedTellsPiecesInEachGap) {
+  // The module's short pieces lie in the memory between each two chunks of the read.
+  std::string memory(4000, 0);
+  for (size_t i = 0; i < memory.size(); ++i) {
+    memory[i] = static_cast<char>('a' + (i / 100) % 26);
+  }
+  const char* m = memory.data();
+  int released = 0;
+  const auto release = [&released](const void*, size_t, const Buffer::BufferFragmentImpl*) {
+    ++released;
+  };
+  Buffer::BufferFragmentImpl first(m, 600, release);
+  Buffer::BufferFragmentImpl second(m + 1000, 600, release);
+  Buffer::BufferFragmentImpl third(m + 2000, 600, release);
+  Buffer::OwnedImpl read;
+  read.addBufferFragment(first);
+  read.addBufferFragment(second);
+  read.addBufferFragment(third);
+  filter_->setCurrentReadBufferForTest(&read);
+  int ctx = 1;
+
+  // Past a gap, a piece that reaches into a chunk is not the module's.
+  envoy_dynamic_module_type_module_buffer into_chunk[] = {
+      {m + 1700, 9}, {m + 1710, 9}, {m + 1990, 20}};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, testing::_)).Times(0);
+  owned_releases = 0;
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, into_chunk, 3, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+  EXPECT_EQ(1800, read.length());
+  testing::Mock::VerifyAndClearExpectations(&write_callbacks_);
+
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {m + 700, 9},  {m, 600},        {m + 710, 9}, {m + 1000, 600},
+      {m + 1700, 9}, {m + 2000, 600}, {m + 1710, 4}};
+  std::string expected;
+  for (const auto& piece : pieces) {
+    expected.append(static_cast<const char*>(piece.ptr), piece.length);
+  }
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, pieces, 7, countOwnedRelease, &ctx, false));
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(1, owned_releases);
+  EXPECT_EQ(0, read.length());
+  EXPECT_EQ(expected, written.toString());
+  const Buffer::RawSliceVector slices = written.getRawSlices();
+  ASSERT_EQ(7, slices.size());
+  EXPECT_EQ(m, slices[1].mem_);
+  EXPECT_EQ(m + 1000, slices[3].mem_);
+  EXPECT_EQ(m + 2000, slices[5].mem_);
+  written.drain(written.length());
+  EXPECT_EQ(3, released);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedChangesNothingOnFailure) {
+  Buffer::OwnedImpl read;
+  read.appendSliceForTest("abcdef");
+  read.appendSliceForTest("ghijkl");
+  const Buffer::RawSliceVector chunks = read.getRawSlices();
+  const char* first = static_cast<const char*>(chunks[0].mem_);
+  const char* second = static_cast<const char*>(chunks[1].mem_);
+  int ctx = 1;
+  owned_releases = 0;
+  filter_->setCurrentReadBufferForTest(&read);
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, testing::_)).Times(0);
+
+  // Pieces that span a chunk's end or start, come before an earlier one or overlap it, or nothing
+  // at all.
+  envoy_dynamic_module_type_module_buffer past_end[] = {{first + 4, 4}};
+  envoy_dynamic_module_type_module_buffer before_start[] = {{first - 2, 4}};
+  envoy_dynamic_module_type_module_buffer out_of_order[] = {{second, 2}, {first, 2}};
+  envoy_dynamic_module_type_module_buffer overlapping[] = {{first, 3}, {first + 2, 2}};
+  envoy_dynamic_module_type_module_buffer empty[] = {{nullptr, 0}, {first, 0}};
+  for (auto* pieces : {past_end, before_start, out_of_order, overlapping, empty}) {
+    const size_t count = pieces == past_end || pieces == before_start ? 1 : 2;
+    EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+        filterPtr(), 0, pieces, count, countOwnedRelease, &ctx, false));
+  }
+  EXPECT_EQ("abcdefghijkl", read.toString());
+  EXPECT_EQ(2, read.getRawSlices().size());
+  EXPECT_EQ(0, owned_releases);
+  filter_->setCurrentReadBufferForTest(nullptr);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, WritePiecesWithoutAReleaseCopiesThemAll) {
+  const std::string body(600, 'b');
+  const std::string head = "head";
+  Buffer::OwnedImpl read;
+  read.appendSliceForTest(body);
+  const char* chunk = static_cast<const char*>(read.getRawSlices()[0].mem_);
+  filter_->setCurrentReadBufferForTest(&read);
+
+  // A piece in the read is copied as the module's are, in any order, and the read is left as is.
+  envoy_dynamic_module_type_module_buffer pieces[] = {
+      {head.data(), 4}, {chunk + 100, 500}, {chunk, 100}, {head.data(), 2}};
+  Buffer::OwnedImpl written;
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) { written.move(buffer); });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(filterPtr(), 0, pieces, 4,
+                                                                        nullptr, nullptr, false));
+  filter_->setCurrentReadBufferForTest(nullptr);
+  EXPECT_EQ(head + body.substr(100) + body.substr(0, 100) + "he", written.toString());
+  EXPECT_FALSE(refersTo(written, body));
+  EXPECT_FALSE(refersTo(written, {chunk, 600}));
+  EXPECT_EQ(body, read.toString());
+  EXPECT_EQ(chunk, read.getRawSlices()[0].mem_);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedOutsideAReadOwnsAll) {
+  const std::string data(1000, 'x');
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer piece = {data.data(), data.size()};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data, buffer.toString());
+        EXPECT_FALSE(refersTo(buffer, data));
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(filterPtr(), 0, &piece, 1,
+                                                                        nullptr, nullptr, false));
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(data.data(), buffer.getRawSlices()[0].mem_);
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+
+  // A short piece is copied, and released before the call returns.
+  piece = {data.data(), 100};
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(2, owned_releases);
+        EXPECT_NE(data.data(), buffer.getRawSlices()[0].mem_);
+        EXPECT_EQ(data.substr(0, 100), buffer.toString());
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, true));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataMovedNeedsWriteCallbacks) {
+  auto filter = std::make_shared<DynamicModuleNetworkFilter>(filter_config_);
+  filter->initializeReadFilterCallbacks(read_callbacks_);
+  filter->setCallbacksForTest(nullptr);
+  char data[] = "test";
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer buf = {data, 4};
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      static_cast<void*>(filter.get()), 0, &buf, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(0, owned_releases);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, InjectWriteDataKeepsItsBufferForTheNextWrite) {
+  const std::string data(1000, 'x');
+  const std::string other(600, 'y');
+  int ctx = 1;
+  owned_releases = 0;
+  envoy_dynamic_module_type_module_buffer piece = {data.data(), data.size()};
+  envoy_dynamic_module_type_module_buffer other_piece = {other.data(), other.size()};
+  const Buffer::Instance* kept = &filter_->writeBufferForTest();
+  // What the chain leaves in the buffer is done with before the call returns.
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(kept, &buffer);
+        EXPECT_EQ(data.size(), buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(1, owned_releases);
+
+  // The next write gets the same buffer, empty, and a write while it is under way gets another.
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, true))
+      .WillOnce([&](Buffer::Instance& inner, bool) {
+        EXPECT_NE(kept, &inner);
+        EXPECT_EQ(other, inner.toString());
+        inner.drain(inner.length());
+      });
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(kept, &buffer);
+        EXPECT_EQ(data, buffer.toString());
+        EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+            filterPtr(), 0, &other_piece, 1, countOwnedRelease, &ctx, true));
+        EXPECT_EQ(data, buffer.toString());
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &piece, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(3, owned_releases);
+
+  EXPECT_CALL(write_callbacks_, injectWriteDataToFilterChain(testing::_, false))
+      .WillOnce([&](Buffer::Instance& buffer, bool) {
+        EXPECT_EQ(kept, &buffer);
+        EXPECT_EQ(other, buffer.toString());
+        buffer.drain(buffer.length());
+      });
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_write_pieces(
+      filterPtr(), 0, &other_piece, 1, countOwnedRelease, &ctx, false));
+  EXPECT_EQ(4, owned_releases);
+}
+
 // =============================================================================
 // Tests for continue_reading.
 // =============================================================================
@@ -597,6 +1334,13 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, ContinueReading) {
 // =============================================================================
 // Tests for close with all close types.
 // =============================================================================
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, SetDelayedCloseTimeout) {
+  EXPECT_CALL(connection_, setDelayedCloseTimeout(std::chrono::milliseconds(1500)));
+  envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(filterPtr(), 1500);
+  EXPECT_CALL(connection_, setDelayedCloseTimeout(std::chrono::milliseconds(0)));
+  envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(filterPtr(), 0);
+}
 
 TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, CloseFlushWrite) {
   EXPECT_CALL(connection_, close(Network::ConnectionCloseType::FlushWrite,
@@ -852,6 +1596,64 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetDirectRemoteAddress) {
   // Port might be 0 in the default mock.
 }
 
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetDirectLocalAddressAndRestoration) {
+  auto& provider = *connection_.stream_info_.downstream_connection_info_provider_;
+  provider.setDirectLocalAddressForTest(
+      Network::Utility::parseInternetAddressNoThrow("10.0.0.1", 8080));
+  envoy_dynamic_module_type_envoy_buffer address_out;
+  uint32_t port_out = 0;
+  bool restored = true;
+  ASSERT_TRUE(envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+      filterPtr(), &address_out, &port_out, &restored));
+  EXPECT_EQ("10.0.0.1", std::string(address_out.ptr, address_out.length));
+  EXPECT_EQ(8080, port_out);
+  EXPECT_FALSE(restored);
+
+  provider.restoreLocalAddress(Network::Utility::parseInternetAddressNoThrow("192.0.2.1", 443));
+  ASSERT_TRUE(envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+      filterPtr(), &address_out, &port_out, &restored));
+  EXPECT_EQ("10.0.0.1", std::string(address_out.ptr, address_out.length));
+  EXPECT_EQ(8080, port_out);
+  EXPECT_TRUE(restored);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, AddProxyProtocolConnectionState) {
+  auto& provider = *connection_.stream_info_.downstream_connection_info_provider_;
+  provider.setRemoteAddress(Network::Utility::parseInternetAddressNoThrow("10.1.2.3", 5555));
+  provider.restoreLocalAddress(Network::Utility::parseInternetAddressNoThrow("192.0.2.1", 443));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(
+      filterPtr()));
+  const auto* state =
+      connection_.stream_info_.filterState()->getDataReadOnly<Network::ProxyProtocolFilterState>(
+          Network::ProxyProtocolFilterState::key());
+  ASSERT_NE(nullptr, state);
+  EXPECT_EQ("10.1.2.3:5555", state->value().src_addr_->asString());
+  EXPECT_EQ("192.0.2.1:443", state->value().dst_addr_->asString());
+
+  provider.setRemoteAddress(Network::Utility::parseInternetAddressNoThrow("10.9.9.9", 1));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state(
+      filterPtr()));
+  EXPECT_EQ("10.1.2.3:5555", connection_.stream_info_.filterState()
+                                 ->getDataReadOnly<Network::ProxyProtocolFilterState>(
+                                     Network::ProxyProtocolFilterState::key())
+                                 ->value()
+                                 .src_addr_->asString());
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetDirectLocalAddressNotIp) {
+  auto& provider = *connection_.stream_info_.downstream_connection_info_provider_;
+  provider.setDirectLocalAddressForTest(*Network::Address::PipeInstance::create("/tmp/local.sock"));
+  envoy_dynamic_module_type_envoy_buffer address_out;
+  uint32_t port_out = 1;
+  bool restored = true;
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_get_direct_local_address(
+      filterPtr(), &address_out, &port_out, &restored));
+  EXPECT_EQ(nullptr, address_out.ptr);
+  EXPECT_EQ(0, address_out.length);
+  EXPECT_EQ(0, port_out);
+  EXPECT_FALSE(restored);
+}
+
 // =============================================================================
 // Tests for get_ssl_uri_sans.
 // =============================================================================
@@ -995,6 +1797,65 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetSslSubjectEmpty) {
 
   EXPECT_TRUE(ok);
   EXPECT_EQ(0, result.length);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetSslIssuer) {
+  auto ssl = std::make_shared<NiceMock<Ssl::MockConnectionInfo>>();
+  const std::string issuer = "CN=Test CA";
+  EXPECT_CALL(connection_, ssl()).WillRepeatedly(testing::Return(ssl));
+  EXPECT_CALL(*ssl, issuerPeerCertificate()).WillOnce(testing::ReturnRef(issuer));
+
+  envoy_dynamic_module_type_envoy_buffer result;
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_ssl_issuer(filterPtr(), &result));
+  EXPECT_EQ(issuer, std::string(result.ptr, result.length));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetSslIssuerNoSsl) {
+  EXPECT_CALL(connection_, ssl()).WillRepeatedly(testing::Return(nullptr));
+
+  char stale[] = "x";
+  envoy_dynamic_module_type_envoy_buffer result{stale, 1};
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_get_ssl_issuer(filterPtr(), &result));
+  EXPECT_EQ(nullptr, result.ptr);
+  EXPECT_EQ(0, result.length);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetSslPeerCertificateChainAndLocalUriSans) {
+  auto ssl = std::make_shared<NiceMock<Ssl::MockConnectionInfo>>();
+  const std::vector<std::string> chain = {"leaf", "intermediate"};
+  const std::vector<std::string> local_sans = {"spiffe://example.com/proxy",
+                                               "spiffe://example.com/other"};
+  EXPECT_CALL(connection_, ssl()).WillRepeatedly(testing::Return(ssl));
+  EXPECT_CALL(*ssl, pemEncodedPeerCertificateChain()).WillRepeatedly(testing::Return(chain));
+  EXPECT_CALL(*ssl, uriSanLocalCertificate()).WillRepeatedly(testing::Return(local_sans));
+
+  ASSERT_EQ(2, envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size(
+                   filterPtr()));
+  std::vector<envoy_dynamic_module_type_envoy_buffer> buffers(2);
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain(
+      filterPtr(), buffers.data()));
+  EXPECT_EQ("leaf", std::string(buffers[0].ptr, buffers[0].length));
+  EXPECT_EQ("intermediate", std::string(buffers[1].ptr, buffers[1].length));
+
+  ASSERT_EQ(2,
+            envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size(filterPtr()));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans(filterPtr(),
+                                                                                  buffers.data()));
+  EXPECT_EQ("spiffe://example.com/proxy", std::string(buffers[0].ptr, buffers[0].length));
+  EXPECT_EQ("spiffe://example.com/other", std::string(buffers[1].ptr, buffers[1].length));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetSslPeerCertificateChainAndLocalUriSansNoSsl) {
+  EXPECT_CALL(connection_, ssl()).WillRepeatedly(testing::Return(nullptr));
+
+  EXPECT_EQ(0, envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size(
+                   filterPtr()));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain(
+      filterPtr(), nullptr));
+  EXPECT_EQ(0,
+            envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size(filterPtr()));
+  EXPECT_FALSE(
+      envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans(filterPtr(), nullptr));
 }
 
 // =============================================================================
@@ -2400,6 +3261,90 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHostCountSuccess) {
   EXPECT_EQ(degraded, 1);
 }
 
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHttpOptionsClusterNotFound) {
+  std::string cluster_name = "nonexistent_cluster";
+  EXPECT_CALL(cluster_manager_, getThreadLocalCluster(absl::string_view{cluster_name}))
+      .WillOnce(testing::Return(nullptr));
+
+  envoy_dynamic_module_type_network_filter_cluster_http_options options{};
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      envoy_dynamic_module_type_http_protocol_Http11, &options));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHttpOptionsInvalidDownstreamProtocol) {
+  std::string cluster_name = "test_cluster";
+  envoy_dynamic_module_type_network_filter_cluster_http_options options{};
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      static_cast<envoy_dynamic_module_type_http_protocol>(4), &options));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHttpOptionsProtocols) {
+  std::string cluster_name = "test_cluster";
+  NiceMock<Upstream::MockThreadLocalCluster> thread_local_cluster;
+  EXPECT_CALL(cluster_manager_, getThreadLocalCluster(absl::string_view{cluster_name}))
+      .WillRepeatedly(testing::Return(&thread_local_cluster));
+  EXPECT_CALL(*thread_local_cluster.cluster_.info_,
+              upstreamHttpProtocol(std::optional<Http::Protocol>(Http::Protocol::Http2)))
+      .WillOnce(testing::Return(std::vector<Http::Protocol>{Http::Protocol::Http2}));
+  EXPECT_CALL(*thread_local_cluster.cluster_.info_,
+              upstreamHttpProtocol(std::optional<Http::Protocol>(Http::Protocol::Http11)))
+      .WillOnce(testing::Return(std::vector<Http::Protocol>{
+          Http::Protocol::Http3, Http::Protocol::Http2, Http::Protocol::Http11}));
+
+  envoy_dynamic_module_type_network_filter_cluster_http_options options{};
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      envoy_dynamic_module_type_http_protocol_Http2, &options));
+  ASSERT_EQ(options.protocols_size, 1);
+  EXPECT_EQ(options.protocols[0], envoy_dynamic_module_type_http_protocol_Http2);
+
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      envoy_dynamic_module_type_http_protocol_Http11, &options));
+  ASSERT_EQ(options.protocols_size, 3);
+  EXPECT_EQ(options.protocols[0], envoy_dynamic_module_type_http_protocol_Http3);
+  EXPECT_EQ(options.protocols[1], envoy_dynamic_module_type_http_protocol_Http2);
+  EXPECT_EQ(options.protocols[2], envoy_dynamic_module_type_http_protocol_Http11);
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHttpOptionsUpstreamOptions) {
+  std::string cluster_name = "test_cluster";
+  NiceMock<Upstream::MockThreadLocalCluster> thread_local_cluster;
+  EXPECT_CALL(cluster_manager_, getThreadLocalCluster(absl::string_view{cluster_name}))
+      .WillRepeatedly(testing::Return(&thread_local_cluster));
+
+  // A cluster without the options asks for nothing.
+  envoy_dynamic_module_type_network_filter_cluster_http_options options{};
+  options.auto_sni = true;
+  options.auto_san_validation = true;
+  options.max_stream_duration_ms = 7;
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      envoy_dynamic_module_type_http_protocol_Http11, &options));
+  EXPECT_FALSE(options.auto_sni);
+  EXPECT_FALSE(options.auto_san_validation);
+  EXPECT_EQ(0, options.override_auto_sni_header.length);
+  EXPECT_EQ(0, options.max_stream_duration_ms);
+
+  envoy::config::core::v3::UpstreamHttpProtocolOptions upstream;
+  upstream.set_auto_sni(true);
+  upstream.set_auto_san_validation(true);
+  upstream.set_override_auto_sni_header("x-sni");
+  thread_local_cluster.cluster_.info_->upstream_http_protocol_options_ = upstream;
+  thread_local_cluster.cluster_.info_->common_http_protocol_options_.mutable_max_stream_duration()
+      ->set_seconds(2);
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+      filterPtr(), {cluster_name.data(), cluster_name.size()},
+      envoy_dynamic_module_type_http_protocol_Http11, &options));
+  EXPECT_TRUE(options.auto_sni);
+  EXPECT_TRUE(options.auto_san_validation);
+  EXPECT_EQ("x-sni", absl::string_view(options.override_auto_sni_header.ptr,
+                                       options.override_auto_sni_header.length));
+  EXPECT_EQ(2000, options.max_stream_duration_ms);
+}
+
 TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetClusterHostCountNullOutputParams) {
   std::string cluster_name = "test_cluster";
   NiceMock<Upstream::MockThreadLocalCluster> thread_local_cluster;
@@ -3203,6 +4148,120 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, GetLoadShedPointWithoutProvide
                          filter_config_.get(), {name.data(), name.size()}));
 }
 
+bool acceptRouteConfiguration(envoy_dynamic_module_type_network_filter_config_module_ptr,
+                              envoy_dynamic_module_type_envoy_buffer,
+                              envoy_dynamic_module_type_envoy_buffer,
+                              envoy_dynamic_module_type_envoy_buffer) {
+  return true;
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, SubscribeRouteConfiguration) {
+  envoy::config::core::v3::ConfigSource source;
+  source.mutable_ads();
+  std::string serialized;
+  ASSERT_TRUE(source.SerializeToString(&serialized));
+  const std::string name = "routes";
+  const std::string prefix = "http.p.";
+  const auto subscribe = [&](absl::string_view config_source) {
+    return envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration(
+        filter_config_.get(), {config_source.data(), config_source.size()},
+        {name.data(), name.size()}, {prefix.data(), prefix.size()});
+  };
+  // network_no_op takes no route configurations, and its config is created.
+  EXPECT_FALSE(subscribe(serialized));
+
+  filter_config_->on_network_filter_config_route_configuration_ = &acceptRouteConfiguration;
+  filter_config_->stat_creation_frozen_ = true;
+  EXPECT_FALSE(subscribe(serialized));
+  filter_config_->stat_creation_frozen_ = false;
+  EXPECT_FALSE(subscribe("\xff"));
+  EXPECT_TRUE(subscribe(serialized));
+  ASSERT_EQ(1, filter_config_->route_configuration_requests_.size());
+  const auto& request = filter_config_->route_configuration_requests_[0];
+  EXPECT_TRUE(request.config_source.has_ads());
+  EXPECT_EQ("routes", request.route_config_name);
+  EXPECT_EQ("http.p.", request.stat_prefix);
+  filter_config_->route_configuration_requests_.clear();
+}
+
+void takeGenericSecret(envoy_dynamic_module_type_network_filter_config_module_ptr, uint64_t,
+                       envoy_dynamic_module_type_envoy_buffer) {}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, SubscribeGenericSecret) {
+  envoy::extensions::transport_sockets::tls::v3::SdsSecretConfig secret_config;
+  secret_config.set_name("secret");
+  std::string serialized;
+  ASSERT_TRUE(secret_config.SerializeToString(&serialized));
+  envoy_dynamic_module_type_envoy_buffer secret = {"x", 1};
+  const auto subscribe = [&](absl::string_view config) {
+    secret = {"x", 1};
+    return envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+        filter_config_.get(), {config.data(), config.size()}, &secret);
+  };
+  // network_no_op takes no generic secrets.
+  EXPECT_EQ(0, subscribe(serialized));
+  EXPECT_EQ(0, secret.length);
+
+  filter_config_->on_network_filter_config_generic_secret_ = &takeGenericSecret;
+  EXPECT_EQ(0, subscribe("\xff"));
+  EXPECT_EQ(0, envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+                   filter_config_.get(), {nullptr, 3}, nullptr));
+  // Only on the main thread.
+  ON_CALL(main_thread_dispatcher_, isThreadSafe()).WillByDefault(testing::Return(false));
+  EXPECT_EQ(0, subscribe(serialized));
+  ON_CALL(main_thread_dispatcher_, isThreadSafe()).WillByDefault(testing::Return(true));
+  // This config is not one that a factory created, so it has no secret manager.
+  EXPECT_EQ(0, subscribe(serialized));
+  EXPECT_EQ(0, secret.length);
+  filter_config_->stat_creation_frozen_ = true;
+  EXPECT_EQ(0, subscribe(serialized));
+  filter_config_->stat_creation_frozen_ = false;
+
+  // What is not a subscription.
+  envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+      filter_config_.get(), 1);
+  ON_CALL(main_thread_dispatcher_, isThreadSafe()).WillByDefault(testing::Return(false));
+  envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+      filter_config_.get(), 1);
+  ON_CALL(main_thread_dispatcher_, isThreadSafe()).WillByDefault(testing::Return(true));
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, IsHealthCheckFailed) {
+  // Without the server's context, the server does not fail its health checks.
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_is_health_check_failed(filterPtr()));
+
+  NiceMock<Server::Configuration::MockServerFactoryContext> server_context;
+  filter_config_->server_context_ = server_context;
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_is_health_check_failed(filterPtr()));
+  ON_CALL(server_context, healthCheckFailed()).WillByDefault(testing::Return(true));
+  EXPECT_TRUE(envoy_dynamic_module_callback_network_filter_is_health_check_failed(filterPtr()));
+  ON_CALL(server_context, healthCheckFailed()).WillByDefault(testing::Return(false));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_is_health_check_failed(filterPtr()));
+  filter_config_->server_context_ = {};
+}
+
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, SetTracer) {
+  envoy::config::trace::v3::Tracing_Http provider;
+  provider.set_name("envoy.tracers.zipkin");
+  std::string serialized;
+  ASSERT_TRUE(provider.SerializeToString(&serialized));
+  const auto set = [&](absl::string_view bytes) {
+    return envoy_dynamic_module_callback_network_filter_config_set_tracer(
+        filter_config_.get(), {bytes.data(), bytes.size()});
+  };
+  // Only while the config is created.
+  filter_config_->stat_creation_frozen_ = true;
+  EXPECT_FALSE(set(serialized));
+  filter_config_->stat_creation_frozen_ = false;
+  EXPECT_FALSE(set("\xff"));
+  EXPECT_FALSE(envoy_dynamic_module_callback_network_filter_config_set_tracer(filter_config_.get(),
+                                                                              {nullptr, 3}));
+  EXPECT_FALSE(filter_config_->tracer_request_.has_value());
+  EXPECT_TRUE(set(serialized));
+  ASSERT_TRUE(filter_config_->tracer_request_.has_value());
+  EXPECT_EQ("envoy.tracers.zipkin", filter_config_->tracer_request_->name());
+}
+
 TEST(DynamicModuleNetworkFilterConfigTest, GetLoadShedPoint) {
   auto dynamic_module =
       newDynamicModule(testSharedObjectPath("network_no_op", "c"), /*do_not_close=*/false);
@@ -3223,6 +4282,55 @@ TEST(DynamicModuleNetworkFilterConfigTest, GetLoadShedPoint) {
   EXPECT_EQ(&load_shed_point,
             envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(
                 filter_config.value().get(), {name.data(), name.size()}));
+}
+
+TEST(DynamicModuleNetworkFilterConfigTest, GetOverloadActionState) {
+  auto dynamic_module =
+      newDynamicModule(testSharedObjectPath("network_no_op", "c"), /*do_not_close=*/false);
+  ASSERT_OK(dynamic_module);
+  Stats::IsolatedStoreImpl stats;
+  testing::StrictMock<Upstream::MockClusterManager> cluster_manager;
+  testing::StrictMock<Event::MockDispatcher> main_thread_dispatcher;
+  testing::StrictMock<Server::MockOverloadManager> overload_manager;
+  auto filter_config = newDynamicModuleNetworkFilterConfig(
+      "test_filter", "", DefaultMetricsNamespace, std::move(dynamic_module.value()),
+      cluster_manager, *stats.rootScope(), main_thread_dispatcher, overload_manager);
+  ASSERT_OK(filter_config);
+  auto filter = std::make_shared<DynamicModuleNetworkFilter>(filter_config.value());
+
+  const Server::OverloadActionState scaling(UnitFloat(0.25));
+  EXPECT_CALL(overload_manager, getThreadLocalOverloadState())
+      .Times(2)
+      .WillRepeatedly(testing::ReturnRef(overload_manager.overload_state_));
+  EXPECT_CALL(overload_manager.overload_state_,
+              getState("envoy.overload_actions.disable_http_keepalive"))
+      .WillOnce(testing::ReturnRef(scaling));
+  EXPECT_CALL(overload_manager.overload_state_, getState("unknown"));
+  const std::string name = "envoy.overload_actions.disable_http_keepalive";
+  EXPECT_EQ(0.25, envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+                      filter.get(), {name.data(), name.size()}));
+  const std::string unknown = "unknown";
+  EXPECT_EQ(0, envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+                   filter.get(), {unknown.data(), unknown.size()}));
+}
+
+TEST(DynamicModuleNetworkFilterConfigTest, OverloadActionsAreInactiveWithoutTheOverloadManager) {
+  auto dynamic_module =
+      newDynamicModule(testSharedObjectPath("network_no_op", "c"), /*do_not_close=*/false);
+  ASSERT_OK(dynamic_module);
+  Stats::IsolatedStoreImpl stats;
+  testing::StrictMock<Upstream::MockClusterManager> cluster_manager;
+  testing::StrictMock<Event::MockDispatcher> main_thread_dispatcher;
+  auto filter_config = newDynamicModuleNetworkFilterConfig(
+      "test_filter", "", DefaultMetricsNamespace, std::move(dynamic_module.value()),
+      cluster_manager, *stats.rootScope(), main_thread_dispatcher);
+  ASSERT_OK(filter_config);
+  auto filter = std::make_shared<DynamicModuleNetworkFilter>(filter_config.value());
+  const std::string name = "envoy.overload_actions.stop_accepting_requests";
+  EXPECT_EQ(0, envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+                   filter.get(), {name.data(), name.size()}));
+  EXPECT_EQ(nullptr, envoy_dynamic_module_callback_network_filter_config_get_load_shed_point(
+                         filter_config.value().get(), {name.data(), name.size()}));
 }
 
 TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, NetworkFilterSchedulerCommitInvokesOnScheduled) {
@@ -3734,6 +4842,69 @@ TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, MetricsFrozenAfterInit) {
   EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Frozen,
             envoy_dynamic_module_callback_network_filter_config_define_histogram(
                 static_cast<void*>(filter_config_.get()), name, &out_id));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Frozen,
+            envoy_dynamic_module_callback_network_filter_config_define_root_counter(
+                static_cast<void*>(filter_config_.get()), name, &out_id));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Frozen,
+            envoy_dynamic_module_callback_network_filter_config_define_root_gauge(
+                static_cast<void*>(filter_config_.get()), name, &out_id));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Frozen,
+            envoy_dynamic_module_callback_network_filter_config_define_root_histogram(
+                static_cast<void*>(filter_config_.get()), name, &out_id));
+}
+
+// Metrics defined with define_root_* are named in the server's scope, outside the module's
+// namespace, and share the IDs of the module's other metrics.
+TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, RootMetricsAreNamedInTheServerScope) {
+  void* config = static_cast<void*>(filter_config_.get());
+
+  size_t scoped_id = 0;
+  envoy_dynamic_module_type_module_buffer scoped_name = {const_cast<char*>("scoped"), 6};
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_config_define_counter(config, scoped_name,
+                                                                               &scoped_id));
+  size_t counter_id = 0;
+  envoy_dynamic_module_type_module_buffer counter_name = {
+      const_cast<char*>("http.test.downstream_rq_total"), 29};
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_config_define_root_counter(
+                config, counter_name, &counter_id));
+  EXPECT_NE(scoped_id, counter_id);
+  size_t gauge_id = 0;
+  envoy_dynamic_module_type_module_buffer gauge_name = {
+      const_cast<char*>("http.test.downstream_rq_active"), 30};
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_config_define_root_gauge(
+                config, gauge_name, &gauge_id));
+  size_t histogram_id = 0;
+  envoy_dynamic_module_type_module_buffer histogram_name = {
+      const_cast<char*>("http.test.downstream_rq_time"), 28};
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_config_define_root_histogram(
+                config, histogram_name, &histogram_id));
+
+  EXPECT_EQ(
+      envoy_dynamic_module_type_metrics_result_Success,
+      envoy_dynamic_module_callback_network_filter_increment_counter(filterPtr(), counter_id, 2));
+  EXPECT_EQ(
+      envoy_dynamic_module_type_metrics_result_Success,
+      envoy_dynamic_module_callback_network_filter_config_increment_counter(config, counter_id, 3));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_increment_gauge(filterPtr(), gauge_id, 4));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_decrement_gauge(filterPtr(), gauge_id, 1));
+  EXPECT_EQ(envoy_dynamic_module_type_metrics_result_Success,
+            envoy_dynamic_module_callback_network_filter_record_histogram_value(filterPtr(),
+                                                                                histogram_id, 42));
+
+  EXPECT_EQ(5, stats_.counterFromString("http.test.downstream_rq_total").value());
+  EXPECT_EQ(
+      3,
+      stats_.gaugeFromString("http.test.downstream_rq_active", Stats::Gauge::ImportMode::Accumulate)
+          .value());
+  EXPECT_EQ(0, stats_.counterFromString("dynamicmodulescustom.scoped").value());
+  EXPECT_EQ(0,
+            stats_.counterFromString("dynamicmodulescustom.http.test.downstream_rq_total").value());
 }
 
 TEST_F(DynamicModuleNetworkFilterAbiCallbackTest, PerFilterStatsOperateOnDefinedMetrics) {

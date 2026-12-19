@@ -7,6 +7,7 @@
 #include <string>
 
 #include "envoy/local_info/local_info.h"
+#include "envoy/network/address.h"
 #include "envoy/runtime/runtime.h"
 #include "envoy/server/factory_context.h"
 #include "envoy/server/overload/load_shed_point.h"
@@ -175,6 +176,53 @@ bool envoy_dynamic_module_callback_get_local_info_node_cluster_name(
   }
   const std::string& value = context->localInfo().clusterName();
   *cluster_name_out = {value.data(), value.size()};
+  return true;
+}
+
+bool envoy_dynamic_module_callback_get_local_info_node_address(
+    envoy_dynamic_module_type_envoy_buffer* address_out) {
+  using namespace Envoy;
+  *address_out = {nullptr, 0};
+  if (!Thread::MainThread::isMainOrTestThread()) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_get_local_info_node_address must be called on the "
+                 "main thread");
+    return false;
+  }
+  auto context = Server::Configuration::ServerFactoryContextInstance::getExisting();
+  if (context == nullptr) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_get_local_info_node_address called before the "
+                 "server context was initialized");
+    return false;
+  }
+  const Network::Address::InstanceConstSharedPtr address = context->localInfo().address();
+  if (address != nullptr && address->ip() != nullptr) {
+    const std::string& ip = address->ip()->addressAsString();
+    *address_out = {ip.data(), ip.size()};
+  }
+  return true;
+}
+
+bool envoy_dynamic_module_callback_get_local_info_node_proto(
+    envoy_dynamic_module_type_envoy_buffer* node_out) {
+  using namespace Envoy;
+  *node_out = {nullptr, 0};
+  if (!Thread::MainThread::isMainOrTestThread()) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_get_local_info_node_proto must be called on the "
+                 "main thread");
+    return false;
+  }
+  auto context = Server::Configuration::ServerFactoryContextInstance::getExisting();
+  if (context == nullptr) {
+    IS_ENVOY_BUG("envoy_dynamic_module_callback_get_local_info_node_proto called before the server "
+                 "context was initialized");
+    return false;
+  }
+  // Kept until the next call, on the main thread.
+  static std::string* serialized = new std::string();
+  if (!context->localInfo().node().SerializeToString(serialized)) {
+    return false;
+  }
+  *node_out = {serialized->data(), serialized->size()};
   return true;
 }
 
@@ -1290,6 +1338,12 @@ WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_drain_read_buffer, 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_drain_write_buffer, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr, size_t)
 
+WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_take_read_slices, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_network_slice*, size_t)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_slice_release, void*)
+
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_prepend_read_buffer, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
           envoy_dynamic_module_type_module_buffer)
@@ -1325,6 +1379,22 @@ WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_close,
                envoy_dynamic_module_type_network_filter_envoy_ptr,
                envoy_dynamic_module_type_network_connection_close_type)
 
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout,
+               envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_should_drain_close, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, double)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_is_health_check_failed, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr)
+
+WEAK_STUB(uint64_t, envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t, double)
+
+WEAK_STUB(double, envoy_dynamic_module_callback_network_filter_get_overload_action_state, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer)
+
 WEAK_STUB(uint64_t, envoy_dynamic_module_callback_network_filter_get_connection_id, 0,
           envoy_dynamic_module_type_network_filter_envoy_ptr)
 
@@ -1355,6 +1425,13 @@ WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_direct_remote_a
           envoy_dynamic_module_type_network_filter_envoy_ptr,
           envoy_dynamic_module_type_envoy_buffer*, uint32_t*)
 
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_direct_local_address, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_envoy_buffer*, uint32_t*, bool*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_add_proxy_protocol_connection_state,
+          false, envoy_dynamic_module_type_network_filter_envoy_ptr)
+
 WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_get_ssl_uri_sans_size, 0,
           envoy_dynamic_module_type_network_filter_envoy_ptr)
 
@@ -1370,6 +1447,24 @@ WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_ssl_dns_sans, f
           envoy_dynamic_module_type_envoy_buffer*)
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_ssl_subject, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_ssl_issuer, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain_size,
+          0, envoy_dynamic_module_type_network_filter_envoy_ptr)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_ssl_peer_certificate_chain, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans_size, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_ssl_local_uri_sans, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
           envoy_dynamic_module_type_envoy_buffer*)
 
@@ -1437,6 +1532,113 @@ WEAK_STUB(envoy_dynamic_module_type_http_callout_init_result,
           envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_http_header*,
           size_t, envoy_dynamic_module_type_module_buffer, uint64_t)
 
+WEAK_STUB(envoy_dynamic_module_type_network_filter_upstream_connect_result,
+          envoy_dynamic_module_callback_network_filter_upstream_connect,
+          envoy_dynamic_module_type_network_filter_upstream_connect_result_ClusterNotFound,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer,
+          const envoy_dynamic_module_type_network_filter_upstream_connect_options*, uint64_t*,
+          envoy_dynamic_module_type_network_filter_upstream_failure_reason*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_write_pieces, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_module_buffer*, size_t, void (*)(void*), void*, bool)
+
+WEAK_STUB(void*, envoy_dynamic_module_callback_network_filter_cluster_resource_acquire, nullptr,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_network_filter_cluster_resource, bool)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_cluster_resource_release, void*)
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_cluster_choose_host, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer,
+          const envoy_dynamic_module_type_network_filter_upstream_connect_options*, uint64_t*,
+          envoy_dynamic_module_type_envoy_buffer*)
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_release, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_network_filter_upstream_state_module_ptr)
+
+WEAK_STUB(envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+          envoy_dynamic_module_callback_network_filter_upstream_take_state, nullptr,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_close, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_read_disable, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t, bool)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_is_draining, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_get_host, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_envoy_buffer*, envoy_dynamic_module_type_envoy_buffer*,
+          uint64_t*, bool*)
+
+WEAK_STUB(uint64_t, envoy_dynamic_module_callback_network_filter_retry_priority_new, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, uint32_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted,
+          false, envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t, uint64_t)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_retry_priority_delete,
+               envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_negotiated_protocol, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_get_local_address, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_put_outlier_result, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_network_filter_upstream_outlier_result, uint32_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_set_host_unhealthy, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_upstream_increment_host_stat, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr, uint64_t,
+          envoy_dynamic_module_type_network_filter_upstream_host_stat)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_cluster_charge_response_code, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, uint64_t,
+          envoy_dynamic_module_type_module_buffer, uint32_t, bool, bool,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_module_buffer, bool)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_cluster_charge_response_time, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, uint64_t,
+          envoy_dynamic_module_type_module_buffer, uint64_t, bool, bool,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_cluster_charge_grpc_stat, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_network_filter_cluster_grpc_protocol,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer, bool,
+          envoy_dynamic_module_type_network_filter_cluster_grpc_stat,
+          envoy_dynamic_module_type_module_buffer, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_cluster_increment_counter, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer,
+          uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_increment_route_stat, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_network_filter_route_stat)
+
 WEAK_STUB(envoy_dynamic_module_type_metrics_result,
           envoy_dynamic_module_callback_network_filter_config_define_counter,
           envoy_dynamic_module_type_metrics_result_MetricNotFound,
@@ -1476,6 +1678,24 @@ WEAK_STUB(envoy_dynamic_module_type_metrics_result,
           envoy_dynamic_module_type_module_buffer, size_t*)
 
 WEAK_STUB(envoy_dynamic_module_type_metrics_result,
+          envoy_dynamic_module_callback_network_filter_config_define_root_counter,
+          envoy_dynamic_module_type_metrics_result_MetricNotFound,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, size_t*)
+
+WEAK_STUB(envoy_dynamic_module_type_metrics_result,
+          envoy_dynamic_module_callback_network_filter_config_define_root_gauge,
+          envoy_dynamic_module_type_metrics_result_MetricNotFound,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, size_t*)
+
+WEAK_STUB(envoy_dynamic_module_type_metrics_result,
+          envoy_dynamic_module_callback_network_filter_config_define_root_histogram,
+          envoy_dynamic_module_type_metrics_result_MetricNotFound,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, size_t*)
+
+WEAK_STUB(envoy_dynamic_module_type_metrics_result,
           envoy_dynamic_module_callback_network_filter_record_histogram_value,
           envoy_dynamic_module_type_metrics_result_MetricNotFound,
           envoy_dynamic_module_type_network_filter_envoy_ptr, size_t, uint64_t)
@@ -1508,6 +1728,11 @@ WEAK_STUB(envoy_dynamic_module_type_metrics_result,
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_cluster_host_count, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
           envoy_dynamic_module_type_module_buffer, uint32_t, size_t*, size_t*, size_t*)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_cluster_http_options, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_http_protocol,
+          envoy_dynamic_module_type_network_filter_cluster_http_options*)
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_get_upstream_host_address, false,
           envoy_dynamic_module_type_network_filter_envoy_ptr,
@@ -1657,6 +1882,51 @@ WEAK_STUB(envoy_dynamic_module_type_load_shed_point_envoy_ptr,
           envoy_dynamic_module_callback_network_filter_config_get_load_shed_point, nullptr,
           envoy_dynamic_module_type_network_filter_config_envoy_ptr,
           envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_config_subscribe_route_configuration,
+          false, envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_module_buffer,
+          envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(uint64_t, envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret, 0,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_envoy_buffer*)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret,
+               envoy_dynamic_module_type_network_filter_config_envoy_ptr, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_config_set_tracer, false,
+          envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+          envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(envoy_dynamic_module_type_child_span_module_ptr,
+          envoy_dynamic_module_callback_network_filter_start_span, nullptr,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          const envoy_dynamic_module_type_module_http_header*, size_t, bool, bool, bool,
+          envoy_dynamic_module_type_network_filter_trace_reason, uint64_t)
+
+WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_get_trace_context_changes_size, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr)
+
+WEAK_STUB(size_t, envoy_dynamic_module_callback_network_filter_get_trace_context_changes, 0,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_envoy_http_header*)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_network_filter_span_log,
+               envoy_dynamic_module_type_network_filter_envoy_ptr,
+               envoy_dynamic_module_type_span_envoy_ptr, uint64_t,
+               envoy_dynamic_module_type_module_buffer)
+
+WEAK_STUB(envoy_dynamic_module_type_child_span_module_ptr,
+          envoy_dynamic_module_callback_network_filter_span_spawn_child, nullptr,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_span_envoy_ptr, bool, bool,
+          envoy_dynamic_module_type_module_buffer, uint64_t)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_network_filter_span_inject_context, false,
+          envoy_dynamic_module_type_network_filter_envoy_ptr,
+          envoy_dynamic_module_type_span_envoy_ptr,
+          const envoy_dynamic_module_type_module_http_header*, size_t, uint64_t)
 
 WEAK_STUB(uint32_t, envoy_dynamic_module_callback_network_filter_get_worker_index, 0,
           envoy_dynamic_module_type_network_filter_envoy_ptr)
@@ -3838,6 +4108,13 @@ WEAK_STUB(bool, envoy_dynamic_module_callback_http_span_get_span_id, false,
           envoy_dynamic_module_type_span_envoy_ptr, envoy_dynamic_module_type_envoy_buffer*)
 
 WEAK_STUB(bool, envoy_dynamic_module_callback_http_span_is_sampled, false,
+          envoy_dynamic_module_type_span_envoy_ptr)
+
+WEAK_STUB_VOID(envoy_dynamic_module_callback_http_span_set_typed_tag,
+               envoy_dynamic_module_type_span_envoy_ptr, envoy_dynamic_module_type_module_buffer,
+               envoy_dynamic_module_type_module_buffer, envoy_dynamic_module_type_span_tag_type)
+
+WEAK_STUB(bool, envoy_dynamic_module_callback_http_span_use_local_decision, false,
           envoy_dynamic_module_type_span_envoy_ptr)
 
 WEAK_STUB(envoy_dynamic_module_type_child_span_module_ptr,

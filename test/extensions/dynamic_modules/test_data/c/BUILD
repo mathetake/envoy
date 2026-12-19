@@ -46,6 +46,12 @@ test_program(name = "network_filter_new_fail")
 
 test_program(name = "network_stop_iteration")
 
+test_program(name = "network_route_config")
+
+test_program(name = "network_generic_secret")
+
+test_program(name = "network_tracer")
+
 test_program(name = "no_program_init")
 
 test_program(name = "program_init_assert")

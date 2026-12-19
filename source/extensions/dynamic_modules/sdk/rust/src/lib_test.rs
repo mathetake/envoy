@@ -2179,7 +2179,7 @@ fn test_envoy_dynamic_module_on_network_filter_callbacks() {
   struct TestNetworkFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
     fn on_new_connection(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
     ) -> abi::envoy_dynamic_module_type_on_network_filter_data_status {
       ON_NEW_CONNECTION_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2187,7 +2187,7 @@ fn test_envoy_dynamic_module_on_network_filter_callbacks() {
     }
 
     fn on_read(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _data_length: usize,
       _end_stream: bool,
@@ -2197,7 +2197,7 @@ fn test_envoy_dynamic_module_on_network_filter_callbacks() {
     }
 
     fn on_write(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _data_length: usize,
       _end_stream: bool,
@@ -2207,7 +2207,7 @@ fn test_envoy_dynamic_module_on_network_filter_callbacks() {
     }
 
     fn on_event(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _event: abi::envoy_dynamic_module_type_network_connection_event,
     ) {
@@ -2246,6 +2246,100 @@ fn test_envoy_dynamic_module_on_network_filter_callbacks() {
   assert!(ON_READ_CALLED.load(std::sync::atomic::Ordering::SeqCst));
   assert!(ON_WRITE_CALLED.load(std::sync::atomic::Ordering::SeqCst));
   assert!(ON_EVENT_CALLED.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+// Envoy calls `on_event` on a network filter from inside another hook when the module closes the
+// connection with an aborting close type, and `on_write` the same way when the module writes,
+// since the write runs the filter chain from the first filter. Both trampolines then hold a
+// reference to the same module filter at once, so the hooks take a shared reference and the
+// filter keeps what they change in cells. The trait signature is what keeps this sound. Miri
+// reports undefined behavior for the same nesting on the original `&mut self` signature, and
+// none here.
+fn test_network_filter_hook_reentered_from_another_hook() {
+  thread_local! {
+    static FILTER_PTR: std::cell::Cell<abi::envoy_dynamic_module_type_network_filter_module_ptr> =
+      const { std::cell::Cell::new(std::ptr::null()) };
+  }
+
+  struct NestedConfig;
+  impl<ENF: EnvoyNetworkFilter> NetworkFilterConfig<ENF> for NestedConfig {
+    fn new_network_filter(&self, _envoy: &mut ENF) -> Box<dyn NetworkFilter<ENF>> {
+      Box::new(NestedFilter {
+        state: std::cell::Cell::new(0),
+      })
+    }
+  }
+
+  // The hooks below pass a null Envoy pointer, so the filter must never call back into Envoy.
+  struct NestedFilter {
+    state: std::cell::Cell<u32>,
+  }
+  impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for NestedFilter {
+    fn on_new_connection(
+      &self,
+      _envoy_filter: &mut ENF,
+    ) -> abi::envoy_dynamic_module_type_on_network_filter_data_status {
+      self.state.set(1);
+      // Envoy's re-entry, as `write` triggers it through the filter chain.
+      let status = envoy_dynamic_module_on_network_filter_write(
+        std::ptr::null_mut(),
+        FILTER_PTR.with(std::cell::Cell::get),
+        100,
+        false,
+      );
+      assert_eq!(
+        status,
+        abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
+      );
+      // The nested hook's change is visible here.
+      assert_eq!(self.state.get(), 2);
+      // And the event that an aborting `close` raises before it returns.
+      envoy_dynamic_module_on_network_filter_event(
+        std::ptr::null_mut(),
+        FILTER_PTR.with(std::cell::Cell::get),
+        abi::envoy_dynamic_module_type_network_connection_event::LocalClose,
+      );
+      assert_eq!(self.state.get(), 3);
+      self.state.set(4);
+      abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
+    }
+
+    fn on_write(
+      &self,
+      _envoy_filter: &mut ENF,
+      _data_length: usize,
+      _end_stream: bool,
+    ) -> abi::envoy_dynamic_module_type_on_network_filter_data_status {
+      assert_eq!(self.state.get(), 1);
+      self.state.set(2);
+      abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
+    }
+
+    fn on_event(
+      &self,
+      _envoy_filter: &mut ENF,
+      _event: abi::envoy_dynamic_module_type_network_connection_event,
+    ) {
+      assert_eq!(self.state.get(), 2);
+      self.state.set(3);
+    }
+  }
+
+  let filter_config = NestedConfig;
+  let filter = network::envoy_dynamic_module_on_network_filter_new_impl(
+    &mut EnvoyNetworkFilterImpl {
+      raw: std::ptr::null_mut(),
+    },
+    &filter_config,
+  );
+  FILTER_PTR.with(|ptr| ptr.set(filter));
+
+  assert_eq!(
+    envoy_dynamic_module_on_network_filter_new_connection(std::ptr::null_mut(), filter),
+    abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
+  );
+  envoy_dynamic_module_on_network_filter_destroy(filter);
 }
 
 // =============================================================================
@@ -2724,6 +2818,68 @@ fn test_get_cluster_host_count_not_found() {
 
   let result = filter.get_cluster_host_count("nonexistent_cluster", 0);
   assert!(result.is_none());
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_cluster_http_options(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  cluster_name: abi::envoy_dynamic_module_type_module_buffer,
+  downstream_protocol: abi::envoy_dynamic_module_type_http_protocol,
+  options_out: *mut abi::envoy_dynamic_module_type_network_filter_cluster_http_options,
+) -> bool {
+  static HEADER: &str = "x-sni";
+  let name =
+    unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
+  if name != b"sni" && name != b"plain" {
+    return false;
+  }
+  let options = unsafe { &mut *options_out };
+  options.protocols[0] = downstream_protocol;
+  options.protocols[1] = abi::envoy_dynamic_module_type_http_protocol::Http11;
+  options.protocols_size = if name == b"sni" { 2 } else { 1 };
+  options.auto_sni = name == b"sni";
+  options.auto_san_validation = name == b"sni";
+  options.max_stream_duration_ms = if name == b"sni" { 1500 } else { 0 };
+  options.override_auto_sni_header = if name == b"sni" {
+    abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: HEADER.as_ptr() as *mut _,
+      length: HEADER.len(),
+    }
+  } else {
+    abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: std::ptr::null_mut(),
+      length: 0,
+    }
+  };
+  true
+}
+
+#[test]
+fn test_get_cluster_http_options() {
+  use abi::envoy_dynamic_module_type_http_protocol::{Http11, Http2};
+  let filter = EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  let (protocols, options) = filter.get_cluster_http_options("sni", Http2).unwrap();
+  assert_eq!(&*protocols, &[Http2, Http11][..]);
+  assert_eq!(
+    options,
+    network::ClusterUpstreamHttpProtocolOptions {
+      auto_sni: true,
+      auto_san_validation: true,
+      override_auto_sni_header: "x-sni".to_string(),
+      max_stream_duration_ms: 1500,
+    }
+  );
+  let (protocols, options) = filter.get_cluster_http_options("plain", Http11).unwrap();
+  assert_eq!(&*protocols, &[Http11][..]);
+  assert_eq!(
+    options,
+    network::ClusterUpstreamHttpProtocolOptions::default()
+  );
+  assert!(filter
+    .get_cluster_http_options("nonexistent_cluster", Http11)
+    .is_none());
 }
 
 // =============================================================================
@@ -4431,7 +4587,7 @@ fn test_network_filter_timer_fired_callback() {
   static FIRED_TIMER_ID: AtomicUsize = AtomicUsize::new(0);
   struct TestNetworkFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
-    fn on_timer_fired(&mut self, _envoy_filter: &mut ENF, timer: &dyn EnvoyNetworkFilterTimer) {
+    fn on_timer_fired(&self, _envoy_filter: &mut ENF, timer: &dyn EnvoyNetworkFilterTimer) {
       FIRED_TIMER_ID.store(timer.id(), std::sync::atomic::Ordering::SeqCst);
       // Re-arming through the non-owning reference keeps the timer periodic.
       timer.enable(std::time::Duration::from_millis(40));
@@ -4497,7 +4653,7 @@ fn test_network_filter_write_buffer_drained_callback() {
   static ON_WRITE_BUFFER_DRAINED_CALLED: AtomicBool = AtomicBool::new(false);
   struct TestNetworkFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
-    fn on_write_buffer_drained(&mut self, _envoy_filter: &mut ENF) {
+    fn on_write_buffer_drained(&self, _envoy_filter: &mut ENF) {
       ON_WRITE_BUFFER_DRAINED_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
   }
@@ -4527,11 +4683,11 @@ fn test_network_filter_watermark_callbacks() {
 
   struct TestNetworkFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
-    fn on_above_write_buffer_high_watermark(&mut self, _envoy_filter: &mut ENF) {
+    fn on_above_write_buffer_high_watermark(&self, _envoy_filter: &mut ENF) {
       ON_ABOVE_HIGH_WATERMARK_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn on_below_write_buffer_low_watermark(&mut self, _envoy_filter: &mut ENF) {
+    fn on_below_write_buffer_low_watermark(&self, _envoy_filter: &mut ENF) {
       ON_BELOW_LOW_WATERMARK_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
   }
@@ -7815,10 +7971,98 @@ pub extern "C" fn envoy_dynamic_module_callback_http_span_spawn_child(
   std::ptr::null_mut()
 }
 
+static FINISHED_SPAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[no_mangle]
 pub extern "C" fn envoy_dynamic_module_callback_http_child_span_finish(
-  _child_span: abi::envoy_dynamic_module_type_child_span_module_ptr,
+  child_span: abi::envoy_dynamic_module_type_child_span_module_ptr,
 ) {
+  if !child_span.is_null() {
+    FINISHED_SPAN.store(child_span as usize, std::sync::atomic::Ordering::SeqCst);
+  }
+}
+
+static NETWORK_SPAN: u64 = 0;
+static NETWORK_SPAN_TAG: std::sync::Mutex<Vec<(String, String, u32)>> =
+  std::sync::Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_start_span(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  _request_headers: *const abi::envoy_dynamic_module_type_module_http_header,
+  request_headers_size: usize,
+  _egress: bool,
+  _spawn_upstream_span: bool,
+  _traced: bool,
+  _reason: abi::envoy_dynamic_module_type_network_filter_trace_reason,
+  _start_time_ns: u64,
+) -> abi::envoy_dynamic_module_type_child_span_module_ptr {
+  if request_headers_size == 0 {
+    return std::ptr::null_mut();
+  }
+  std::ptr::from_ref(&NETWORK_SPAN).cast_mut().cast()
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_http_span_set_typed_tag(
+  _span: abi::envoy_dynamic_module_type_span_envoy_ptr,
+  key: abi::envoy_dynamic_module_type_module_buffer,
+  value: abi::envoy_dynamic_module_type_module_buffer,
+  value_type: abi::envoy_dynamic_module_type_span_tag_type,
+) {
+  let text = |b: abi::envoy_dynamic_module_type_module_buffer| unsafe {
+    String::from_utf8_lossy(std::slice::from_raw_parts(b.ptr as *const u8, b.length)).into_owned()
+  };
+  NETWORK_SPAN_TAG
+    .lock()
+    .unwrap()
+    .push((text(key), text(value), value_type as u32));
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_http_span_use_local_decision(
+  span: abi::envoy_dynamic_module_type_span_envoy_ptr,
+) -> bool {
+  std::ptr::eq(span.cast::<u64>(), &NETWORK_SPAN)
+}
+
+#[test]
+fn test_network_filter_span_is_finished_when_dropped() {
+  use abi::{
+    envoy_dynamic_module_type_network_filter_trace_reason as Reason,
+    envoy_dynamic_module_type_span_tag_type as TagType,
+  };
+  let mut envoy = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  assert!(envoy
+    .start_span(&[], false, true, true, Reason::Sampling, 0)
+    .is_none());
+  let span = envoy
+    .start_span(
+      &[(b":path".as_slice(), b"/".as_slice())],
+      false,
+      true,
+      true,
+      Reason::Sampling,
+      0,
+    )
+    .expect("a span");
+  span.set_tag("status", b"200", TagType::Int);
+  assert_eq!(
+    NETWORK_SPAN_TAG.lock().unwrap().as_slice(),
+    &[("status".to_string(), "200".to_string(), TagType::Int as u32)]
+  );
+  assert!(span.use_local_decision());
+  assert_ne!(
+    FINISHED_SPAN.load(std::sync::atomic::Ordering::SeqCst),
+    std::ptr::from_ref(&NETWORK_SPAN) as usize
+  );
+  drop(span);
+  assert_eq!(
+    FINISHED_SPAN.load(std::sync::atomic::Ordering::SeqCst),
+    std::ptr::from_ref(&NETWORK_SPAN) as usize
+  );
 }
 
 #[test]
@@ -7913,7 +8157,7 @@ fn test_catch_unwind_network_filter_panic() {
   struct PanicFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for PanicFilter {
     fn on_read(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _data_length: usize,
       _end_stream: bool,
@@ -7995,7 +8239,7 @@ fn test_catch_unwind_network_on_write_panic() {
   struct PanicFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for PanicFilter {
     fn on_write(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _data_length: usize,
       _end_stream: bool,
@@ -8028,7 +8272,7 @@ fn test_catch_unwind_network_write_buffer_drained() {
     panic: bool,
   }
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for DrainedFilter {
-    fn on_write_buffer_drained(&mut self, _envoy_filter: &mut ENF) {
+    fn on_write_buffer_drained(&self, _envoy_filter: &mut ENF) {
       DRAINED_CALLS.with(|calls| calls.set(calls.get() + 1));
       if self.panic {
         panic!("intentional panic in on_write_buffer_drained");
@@ -8066,7 +8310,7 @@ fn test_catch_unwind_network_timer_fired() {
     panic: bool,
   }
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TimerFilter {
-    fn on_timer_fired(&mut self, _envoy_filter: &mut ENF, _timer: &dyn EnvoyNetworkFilterTimer) {
+    fn on_timer_fired(&self, _envoy_filter: &mut ENF, _timer: &dyn EnvoyNetworkFilterTimer) {
       TIMER_CALLS.with(|calls| calls.set(calls.get() + 1));
       if self.panic {
         panic!("intentional panic in on_timer_fired");
@@ -11681,7 +11925,7 @@ fn test_mock_envoy_network_filter_on_new_connection() {
   struct TestNetworkFilter;
   impl NetworkFilter<network::MockEnvoyNetworkFilter> for TestNetworkFilter {
     fn on_new_connection(
-      &mut self,
+      &self,
       envoy_filter: &mut network::MockEnvoyNetworkFilter,
     ) -> abi::envoy_dynamic_module_type_on_network_filter_data_status {
       assert_eq!(envoy_filter.get_connection_id(), 42);
@@ -11699,7 +11943,7 @@ fn test_mock_envoy_network_filter_on_new_connection() {
     .expect_get_remote_address()
     .returning(|| ("10.0.0.1".to_string(), 1234));
 
-  let mut filter = TestNetworkFilter;
+  let filter = TestNetworkFilter;
   assert_eq!(
     filter.on_new_connection(&mut mock),
     abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
@@ -11711,7 +11955,7 @@ fn test_mock_envoy_network_filter_on_read() {
   struct TestNetworkFilter;
   impl NetworkFilter<network::MockEnvoyNetworkFilter> for TestNetworkFilter {
     fn on_read(
-      &mut self,
+      &self,
       envoy_filter: &mut network::MockEnvoyNetworkFilter,
       data_length: usize,
       _end_stream: bool,
@@ -11734,7 +11978,7 @@ fn test_mock_envoy_network_filter_on_read() {
     .times(1)
     .returning(|_| ());
 
-  let mut filter = TestNetworkFilter;
+  let filter = TestNetworkFilter;
   assert_eq!(
     filter.on_read(&mut mock, 100, false),
     abi::envoy_dynamic_module_type_on_network_filter_data_status::Continue
@@ -12104,7 +12348,7 @@ fn test_network_filter_callout_done_with_null_buffers_yields_empty_vecs() {
   struct TestNetworkFilter;
   impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
     fn on_http_callout_done(
-      &mut self,
+      &self,
       _envoy_filter: &mut ENF,
       _callout_id: u64,
       _result: abi::envoy_dynamic_module_type_http_callout_result,
@@ -18211,6 +18455,287 @@ fn test_network_filter_config_get_load_shed_point() {
   check_load_shed_points(|name| config.get_load_shed_point(name));
 }
 
+static NETWORK_SECRET_CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_config_subscribe_generic_secret(
+  filter_config_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+  sds_secret_config: abi::envoy_dynamic_module_type_module_buffer,
+  secret: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> u64 {
+  let name = unsafe {
+    std::slice::from_raw_parts(sds_secret_config.ptr as *const u8, sds_secret_config.length)
+  };
+  let name = String::from_utf8_lossy(name).into_owned();
+  NETWORK_SECRET_CALLS.lock().unwrap().push(format!(
+    "subscribe {} {name}",
+    filter_config_envoy_ptr as usize
+  ));
+  if name == "missing" {
+    return 0;
+  }
+  static VALUE: &[u8] = b"value";
+  unsafe {
+    *secret = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: VALUE.as_ptr() as *const _,
+      length: VALUE.len(),
+    };
+  }
+  7
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_config_unsubscribe_generic_secret(
+  filter_config_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_config_envoy_ptr,
+  subscription_id: u64,
+) {
+  NETWORK_SECRET_CALLS.lock().unwrap().push(format!(
+    "unsubscribe {} {subscription_id}",
+    filter_config_envoy_ptr as usize
+  ));
+}
+
+#[test]
+fn test_network_filter_config_generic_secrets() {
+  let secrets = {
+    let mut config = EnvoyNetworkFilterConfigImpl::new(0x40 as *mut _);
+    assert_eq!(
+      config.subscribe_generic_secret(b"named"),
+      Some((7, b"value".to_vec()))
+    );
+    config.generic_secrets()
+  };
+  assert_eq!(secrets.subscribe(b"named"), Some((7, b"value".to_vec())));
+  assert_eq!(secrets.subscribe(b"missing"), None);
+  secrets.unsubscribe(7);
+  assert_eq!(
+    *NETWORK_SECRET_CALLS.lock().unwrap(),
+    [
+      "subscribe 64 named",
+      "subscribe 64 named",
+      "subscribe 64 missing",
+      "unsubscribe 64 7",
+    ]
+  );
+}
+
+static NETWORK_DELAYED_CLOSE_TIMEOUT: std::sync::atomic::AtomicU64 =
+  std::sync::atomic::AtomicU64::new(0);
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_set_delayed_close_timeout(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  timeout_milliseconds: u64,
+) {
+  NETWORK_DELAYED_CLOSE_TIMEOUT.store(timeout_milliseconds, std::sync::atomic::Ordering::SeqCst);
+}
+
+static NETWORK_DRAIN_ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_should_drain_close(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  ramp_factor: f64,
+) -> bool {
+  NETWORK_DRAIN_ARGS
+    .lock()
+    .unwrap()
+    .push(format!("should_drain_close {ramp_factor}"));
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_is_health_check_failed(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+) -> bool {
+  NETWORK_DRAIN_ARGS
+    .lock()
+    .unwrap()
+    .push("is_health_check_failed".to_string());
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_proactive_drain_delay(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  grace_period_milliseconds: u64,
+  window_start_factor: f64,
+) -> u64 {
+  NETWORK_DRAIN_ARGS.lock().unwrap().push(format!(
+    "proactive_drain_delay {grace_period_milliseconds} {window_start_factor}"
+  ));
+  1234
+}
+
+#[test]
+fn test_network_filter_drain() {
+  struct TestNetworkFilterConfig;
+  impl<ENF: EnvoyNetworkFilter> NetworkFilterConfig<ENF> for TestNetworkFilterConfig {
+    fn new_network_filter(&self, _envoy: &mut ENF) -> Box<dyn NetworkFilter<ENF>> {
+      Box::new(TestNetworkFilter)
+    }
+  }
+
+  struct TestNetworkFilter;
+  impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
+    fn on_drain(&self, envoy_filter: &mut ENF) {
+      let delay = envoy_filter.get_proactive_drain_delay(std::time::Duration::from_secs(5), 0.75);
+      let close = envoy_filter.should_drain_close(0.5);
+      let failed = envoy_filter.is_health_check_failed();
+      NETWORK_DRAIN_ARGS
+        .lock()
+        .unwrap()
+        .push(format!("on_drain {} {close} {failed}", delay.as_millis()));
+    }
+  }
+
+  let filter_config = TestNetworkFilterConfig;
+  let filter = network::envoy_dynamic_module_on_network_filter_new_impl(
+    &mut network::EnvoyNetworkFilterImpl {
+      raw: std::ptr::null_mut(),
+    },
+    &filter_config,
+  );
+  network::envoy_dynamic_module_on_network_filter_drain(std::ptr::null_mut(), filter);
+  network::envoy_dynamic_module_on_network_filter_destroy(filter);
+  assert_eq!(
+    *NETWORK_DRAIN_ARGS.lock().unwrap(),
+    vec![
+      "proactive_drain_delay 5000 0.75",
+      "should_drain_close 0.5",
+      "is_health_check_failed",
+      "on_drain 1234 true true",
+    ]
+  );
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_overload_action_state(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  name: abi::envoy_dynamic_module_type_module_buffer,
+) -> f64 {
+  let name = unsafe { std::slice::from_raw_parts(name.ptr as *const u8, name.length) };
+  if name == b"envoy.overload_actions.disable_http_keepalive" {
+    0.25
+  } else {
+    0.0
+  }
+}
+
+#[test]
+fn test_network_filter_get_overload_action_state() {
+  let mut envoy = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  assert_eq!(
+    envoy.get_overload_action_state("envoy.overload_actions.disable_http_keepalive"),
+    0.25
+  );
+  assert_eq!(envoy.get_overload_action_state("unknown"), 0.0);
+}
+
+static NETWORK_UPSTREAM_STATE: std::sync::atomic::AtomicUsize =
+  std::sync::atomic::AtomicUsize::new(0);
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_take_state(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+) -> abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr {
+  if connection_id != 1 {
+    return std::ptr::null_mut();
+  }
+  NETWORK_UPSTREAM_STATE.swap(0, std::sync::atomic::Ordering::SeqCst)
+    as abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr
+}
+
+#[test]
+fn test_network_filter_upstream_state() {
+  struct Dropped(std::rc::Rc<std::cell::Cell<bool>>);
+  impl Drop for Dropped {
+    fn drop(&mut self) {
+      self.0.set(true);
+    }
+  }
+
+  let mut envoy = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  assert!(envoy.upstream_release(1, Some(network::UpstreamState::Owned(Box::new(42u32)))));
+  let state = envoy.upstream_take_state(1).expect("the state comes back");
+  assert!(matches!(state, network::UpstreamState::Owned(_)));
+  assert_eq!(state.downcast_ref::<u32>(), Some(&42));
+  assert!(envoy.upstream_take_state(1).is_none());
+  assert!(envoy.upstream_take_state(2).is_none());
+
+  let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+  assert!(!envoy.upstream_release(
+    2,
+    Some(network::UpstreamState::Owned(Box::new(Dropped(
+      dropped.clone()
+    ))))
+  ));
+  assert!(
+    dropped.get(),
+    "the state of a connection that was not released is dropped"
+  );
+
+  let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+  assert!(envoy.upstream_release(
+    1,
+    Some(network::UpstreamState::Owned(Box::new(Dropped(
+      dropped.clone()
+    ))))
+  ));
+  assert!(!dropped.get());
+  let attached = NETWORK_UPSTREAM_STATE.swap(0, std::sync::atomic::Ordering::SeqCst);
+  network::envoy_dynamic_module_on_network_filter_upstream_state_destroy(
+    attached as abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+  );
+  assert!(dropped.get(), "the destroy hook drops the state");
+
+  // Static state comes back as the same reference, whether attached or not, and the destroy hook
+  // leaves it be.
+  struct Mark;
+  static MARK: &(dyn std::any::Any + Send + Sync) = &Mark;
+  static OTHER: &(dyn std::any::Any + Send + Sync) = &7u8;
+  assert!(!envoy.upstream_release(2, Some(network::UpstreamState::Static(&MARK))));
+  assert!(envoy.upstream_release(1, Some(network::UpstreamState::Static(&MARK))));
+  let attached = NETWORK_UPSTREAM_STATE.load(std::sync::atomic::Ordering::SeqCst);
+  assert_ne!(attached, std::ptr::from_ref(&MARK) as usize);
+  match envoy.upstream_take_state(1) {
+    Some(state @ network::UpstreamState::Static(mark)) => {
+      assert!(std::ptr::eq(mark, &MARK));
+      assert!(state.downcast_ref::<Mark>().is_some());
+      assert!(state.downcast_ref::<u8>().is_none());
+    },
+    _ => panic!("the static state comes back"),
+  }
+  assert!(envoy.upstream_release(1, Some(network::UpstreamState::Static(&OTHER))));
+  let attached = NETWORK_UPSTREAM_STATE.swap(0, std::sync::atomic::Ordering::SeqCst);
+  network::envoy_dynamic_module_on_network_filter_upstream_state_destroy(
+    attached as abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+  );
+  assert_eq!(OTHER.downcast_ref::<u8>(), Some(&7));
+}
+
+#[test]
+fn test_network_filter_set_delayed_close_timeout() {
+  let mut envoy_filter = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  envoy_filter.set_delayed_close_timeout(std::time::Duration::from_millis(1500));
+  assert_eq!(
+    NETWORK_DELAYED_CLOSE_TIMEOUT.load(std::sync::atomic::Ordering::SeqCst),
+    1500
+  );
+  envoy_filter.set_delayed_close_timeout(std::time::Duration::MAX);
+  assert_eq!(
+    NETWORK_DELAYED_CLOSE_TIMEOUT.load(std::sync::atomic::Ordering::SeqCst),
+    u64::MAX
+  );
+}
+
 #[test]
 fn test_listener_filter_config_get_load_shed_point() {
   let config = EnvoyListenerFilterConfigImpl::new(load_shed_point_filter_config(
@@ -19216,4 +19741,829 @@ fn test_access_logger_filter_state_fields() {
       .get_filter_state_field_int(Stream, key, "port")
       .is_none());
   }
+}
+
+static CLUSTER_RESOURCES_HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_cluster_resource_acquire(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  cluster_name: abi::envoy_dynamic_module_type_module_buffer,
+  resource: abi::envoy_dynamic_module_type_network_filter_cluster_resource,
+  high_priority: bool,
+) -> *mut std::ffi::c_void {
+  use abi::envoy_dynamic_module_type_network_filter_cluster_resource::Retries;
+  let name =
+    unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
+  // The retries of the open cluster are held at high priority only.
+  if name != b"open" || (resource == Retries && !high_priority) {
+    return std::ptr::null_mut();
+  }
+  CLUSTER_RESOURCES_HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+  0x10 as *mut std::ffi::c_void
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_cluster_resource_release(
+  handle: *mut std::ffi::c_void,
+) {
+  assert_eq!(handle as usize, 0x10);
+  CLUSTER_RESOURCES_HELD.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_cluster_choose_host(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  cluster_name: abi::envoy_dynamic_module_type_module_buffer,
+  options: *const abi::envoy_dynamic_module_type_network_filter_upstream_connect_options,
+  host_id_out: *mut u64,
+  address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  static ADDRESS: &str = "10.0.0.1:80";
+  let name =
+    unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
+  if name != b"hosts" {
+    return false;
+  }
+  let options = unsafe { &*options };
+  unsafe {
+    *host_id_out = if options.has_hash_key {
+      options.hash_key
+    } else {
+      1
+    };
+    *address_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: ADDRESS.as_ptr() as *mut _,
+      length: ADDRESS.len(),
+    };
+  }
+  true
+}
+
+static NETWORK_UPSTREAM_WRITES: std::sync::Mutex<Vec<(u64, Vec<u8>, bool)>> =
+  std::sync::Mutex::new(Vec::new());
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_connect(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  cluster_name: abi::envoy_dynamic_module_type_module_buffer,
+  options: *const abi::envoy_dynamic_module_type_network_filter_upstream_connect_options,
+  connection_id_out: *mut u64,
+  failure_reason_out: *mut abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason,
+) -> abi::envoy_dynamic_module_type_network_filter_upstream_connect_result {
+  use abi::envoy_dynamic_module_type_network_filter_upstream_connect_result as R;
+  let name =
+    unsafe { std::slice::from_raw_parts(cluster_name.ptr as *const u8, cluster_name.length) };
+  let selection = unsafe { &*options };
+  match name {
+    b"ready" => {
+      unsafe { *connection_id_out = 1 };
+      R::Ready
+    },
+    b"hashed" if selection.has_hash_key => {
+      unsafe { *connection_id_out = selection.hash_key };
+      R::Ready
+    },
+    b"skipping" => {
+      let skipped = if selection.skipped_host_ids.is_null() {
+        &[][..]
+      } else {
+        unsafe {
+          std::slice::from_raw_parts(selection.skipped_host_ids, selection.skipped_host_ids_size)
+        }
+      };
+      unsafe {
+        *connection_id_out = skipped.iter().sum::<u64>()
+          + 100 * u64::from(selection.skip_canary_hosts)
+          + 1000 * u64::from(selection.host_selection_retry_count)
+      };
+      R::Ready
+    },
+    b"pending" => {
+      unsafe { *connection_id_out = 2 };
+      R::Pending
+    },
+    b"pools" => {
+      let metadata_match = &selection.metadata_match;
+      unsafe {
+        *connection_id_out = if metadata_match.ptr.is_null() {
+          0
+        } else {
+          1000 + metadata_match.length as u64
+        } + 100 * u64::from(selection.high_priority)
+      };
+      R::Ready
+    },
+    b"override" => {
+      let length = |b: &abi::envoy_dynamic_module_type_module_buffer| {
+        if b.ptr.is_null() {
+          0
+        } else {
+          1 + b.length as u64
+        }
+      };
+      unsafe {
+        *connection_id_out = 1000 * length(&selection.request_metadata_match)
+          + 10 * length(&selection.override_host)
+          + u64::from(selection.override_host_strict)
+          + 10000 * u64::from(selection.half_close)
+      };
+      R::Ready
+    },
+    b"no_hosts" => R::NoHealthyUpstream,
+    b"overflow" => {
+      unsafe {
+        *failure_reason_out =
+          abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason::Overflow
+      };
+      R::Failed
+    },
+    _ => R::ClusterNotFound,
+  }
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_write_pieces(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  data: *mut abi::envoy_dynamic_module_type_module_buffer,
+  data_length: usize,
+  release: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+  release_ctx: *mut std::ffi::c_void,
+  end_stream: bool,
+) -> bool {
+  if connection_id != 1 {
+    return false;
+  }
+  let pieces = unsafe { std::slice::from_raw_parts(data, data_length) };
+  let data: Vec<u8> = pieces
+    .iter()
+    .filter(|p| p.length > 0)
+    .flat_map(|p| unsafe { std::slice::from_raw_parts(p.ptr as *const u8, p.length) })
+    .copied()
+    .collect();
+  if data.is_empty() && !end_stream {
+    return false;
+  }
+  NETWORK_UPSTREAM_WRITES
+    .lock()
+    .unwrap()
+    .push((connection_id, data, end_stream));
+  if let Some(release) = release {
+    unsafe { release(release_ctx) };
+  }
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_release(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  state: abi::envoy_dynamic_module_type_network_filter_upstream_state_module_ptr,
+) -> bool {
+  if connection_id != 1 {
+    return false;
+  }
+  if !state.is_null() {
+    NETWORK_UPSTREAM_STATE.store(state as usize, std::sync::atomic::Ordering::SeqCst);
+  }
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_close(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+) -> bool {
+  connection_id == 2
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_read_disable(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  disable: bool,
+) -> bool {
+  connection_id == 1 && disable
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_is_draining(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+) -> bool {
+  connection_id == 3
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_retry_priority_new(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  config: abi::envoy_dynamic_module_type_module_buffer,
+  max_retries: u32,
+) -> u64 {
+  // The length of the config and the retries tell that both got here.
+  if config.length == 0 {
+    0
+  } else {
+    config.length as u64 * 100 + u64::from(max_retries)
+  }
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_retry_priority_on_host_attempted(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  retry_priority_id: u64,
+  connection_id: u64,
+) -> bool {
+  retry_priority_id == 304 && connection_id == 1
+}
+
+static MOCK_DELETED_RETRY_PRIORITY: std::sync::atomic::AtomicU64 =
+  std::sync::atomic::AtomicU64::new(0);
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_retry_priority_delete(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  retry_priority_id: u64,
+) {
+  MOCK_DELETED_RETRY_PRIORITY.store(retry_priority_id, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_host(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  hostname_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+  host_id_out: *mut u64,
+  tls_out: *mut bool,
+) -> bool {
+  static ADDRESS: &str = "10.0.0.1:80";
+  static HOSTNAME: &str = "backend.example.com";
+  if connection_id != 1 {
+    return false;
+  }
+  unsafe {
+    *address_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: ADDRESS.as_ptr() as *mut _,
+      length: ADDRESS.len(),
+    };
+    *hostname_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: HOSTNAME.as_ptr() as *mut _,
+      length: HOSTNAME.len(),
+    };
+    *host_id_out = 77;
+    *tls_out = true;
+  }
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_negotiated_protocol(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  protocol_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  static PROTOCOL: &str = "h2";
+  if connection_id > 1 {
+    return false;
+  }
+  unsafe {
+    *protocol_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: PROTOCOL.as_ptr() as *mut _,
+      length: PROTOCOL.len(),
+    };
+  }
+  true
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_upstream_get_local_address(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  address_out: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  static ADDRESS: &str = "10.0.0.2:5000";
+  if connection_id != 1 {
+    return false;
+  }
+  unsafe {
+    *address_out = abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: ADDRESS.as_ptr() as *mut _,
+      length: ADDRESS.len(),
+    };
+  }
+  true
+}
+
+/// The chunks the read buffer of the slice tests has, and how many of them were taken.
+static NETWORK_READ_CHUNKS: [&[u8]; 6] = [b"a", b"bc", b"def", b"ghij", b"klmno", b"pqrstu"];
+static NETWORK_READ_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static NETWORK_SLICES_RELEASED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Stores the chunks from `first` on as slices whose handles are their indexes plus one.
+fn store_network_slices(
+  chunks: &[&[u8]],
+  first: usize,
+  out: *mut abi::envoy_dynamic_module_type_network_slice,
+  room: usize,
+) -> usize {
+  let n = room.min(chunks.len() - first);
+  for i in 0 .. n {
+    let chunk = chunks[first + i];
+    unsafe {
+      *out.add(i) = abi::envoy_dynamic_module_type_network_slice {
+        handle: (first + i + 1) as *mut std::ffi::c_void,
+        data: abi::envoy_dynamic_module_type_envoy_buffer {
+          ptr: chunk.as_ptr() as *mut _,
+          length: chunk.len(),
+        },
+      };
+    }
+  }
+  n
+}
+
+/// The chunks of the read buffer of the chunk descriptor tests.
+static NETWORK_GET_CHUNKS: [&[u8]; 3] = [b"ab", b"cde", b"f"];
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks_size(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+) -> usize {
+  NETWORK_GET_CHUNKS.len()
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_get_read_buffer_chunks(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  result_buffer_vector: *mut abi::envoy_dynamic_module_type_envoy_buffer,
+) -> bool {
+  for (i, chunk) in NETWORK_GET_CHUNKS.iter().enumerate() {
+    unsafe {
+      *result_buffer_vector.add(i) = abi::envoy_dynamic_module_type_envoy_buffer {
+        ptr: chunk.as_ptr() as *mut _,
+        length: chunk.len(),
+      };
+    }
+  }
+  true
+}
+
+#[test]
+fn test_network_filter_read_buffer_chunks() {
+  let mut envoy_filter = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  let (chunks, total) = envoy_filter.get_read_buffer_chunks();
+  let read: Vec<&[u8]> = chunks.iter().map(|c| c.as_slice()).collect();
+  assert_eq!((read, total), (NETWORK_GET_CHUNKS.to_vec(), 6));
+
+  let mut slots = [EnvoyBuffer::default(); 4];
+  assert_eq!(
+    envoy_filter.get_read_buffer_chunks_into(&mut slots),
+    Some((3, 6))
+  );
+  let read: Vec<&[u8]> = slots[.. 3].iter().map(|c| c.as_slice()).collect();
+  assert_eq!(read, NETWORK_GET_CHUNKS);
+  assert_eq!(slots[0].as_slice().as_ptr(), NETWORK_GET_CHUNKS[0].as_ptr());
+  assert_eq!(slots[3], EnvoyBuffer::default());
+
+  let mut slots = [EnvoyBuffer::default(); 2];
+  assert_eq!(envoy_filter.get_read_buffer_chunks_into(&mut slots), None);
+  assert_eq!(slots, [EnvoyBuffer::default(); 2]);
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_filter_take_read_slices(
+  _filter_envoy_ptr: abi::envoy_dynamic_module_type_network_filter_envoy_ptr,
+  connection_id: u64,
+  slices_out: *mut abi::envoy_dynamic_module_type_network_slice,
+  slices_capacity: usize,
+) -> usize {
+  match connection_id {
+    0 => {
+      let first = NETWORK_READ_TAKEN.load(std::sync::atomic::Ordering::SeqCst);
+      let n = store_network_slices(&NETWORK_READ_CHUNKS, first, slices_out, slices_capacity);
+      NETWORK_READ_TAKEN.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+      n
+    },
+    1 => store_network_slices(&[b"HTTP/1.1", b" 200"], 0, slices_out, slices_capacity),
+    _ => 0,
+  }
+}
+
+#[no_mangle]
+pub extern "C" fn envoy_dynamic_module_callback_network_slice_release(
+  handle: *mut std::ffi::c_void,
+) {
+  NETWORK_SLICES_RELEASED
+    .lock()
+    .unwrap()
+    .push(handle as usize);
+}
+
+#[test]
+fn test_network_filter_take_slices() {
+  let mut envoy_filter = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  let mut slices = Vec::new();
+  // Six chunks take more than one call to fit in the room the vector reserves.
+  envoy_filter.take_read_slices(0, &mut slices);
+  let taken: Vec<&[u8]> = slices.iter().map(|s| s.as_slice()).collect();
+  assert_eq!(taken, NETWORK_READ_CHUNKS);
+  assert_eq!(
+    slices[0].as_slice().as_ptr(),
+    NETWORK_READ_CHUNKS[0].as_ptr()
+  );
+  assert_eq!(format!("{:?}", slices[1]), "EnvoySlice { len: 2 }");
+  // The buffer is empty now.
+  envoy_filter.take_read_slices(0, &mut slices);
+  assert_eq!(slices.len(), 6);
+  assert!(NETWORK_SLICES_RELEASED.lock().unwrap().is_empty());
+  slices.truncate(1);
+  assert_eq!(
+    *NETWORK_SLICES_RELEASED.lock().unwrap(),
+    vec![2, 3, 4, 5, 6]
+  );
+  drop(slices);
+  NETWORK_SLICES_RELEASED.lock().unwrap().clear();
+
+  let mut slices = Vec::new();
+  envoy_filter.take_read_slices(2, &mut slices);
+  assert!(slices.is_empty());
+  envoy_filter.take_read_slices(1, &mut slices);
+  let taken: Vec<&[u8]> = slices.iter().map(|s| s.as_ref()).collect();
+  assert_eq!(taken, [&b"HTTP/1.1"[..], b" 200"]);
+  drop(slices);
+  assert_eq!(*NETWORK_SLICES_RELEASED.lock().unwrap(), vec![1, 2]);
+}
+
+#[test]
+fn test_network_filter_upstream_callbacks() {
+  use abi::envoy_dynamic_module_type_network_filter_upstream_failure_reason as Reason;
+  let mut envoy_filter = network::EnvoyNetworkFilterImpl {
+    raw: std::ptr::null_mut(),
+  };
+  let default = UpstreamConnectOptions::default();
+  assert_eq!(
+    envoy_filter.upstream_connect("ready", &default),
+    UpstreamConnectResult::Ready(1)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("pending", &default),
+    UpstreamConnectResult::Pending(2)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("missing", &default),
+    UpstreamConnectResult::ClusterNotFound
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("no_hosts", &default),
+    UpstreamConnectResult::NoHealthyUpstream
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("overflow", &default),
+    UpstreamConnectResult::Failed(Reason::Overflow)
+  );
+  let hashed = UpstreamConnectOptions {
+    hash_key: Some(7),
+    ..Default::default()
+  };
+  assert!(envoy_filter
+    .cluster_choose_host("missing", &default)
+    .is_none());
+  let (id, address) = envoy_filter.cluster_choose_host("hosts", &default).unwrap();
+  assert_eq!((id, address.as_slice()), (1, &b"10.0.0.1:80"[..]));
+  assert_eq!(
+    envoy_filter
+      .cluster_choose_host("hosts", &hashed)
+      .map(|(id, _)| id),
+    Some(7)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("hashed", &hashed),
+    UpstreamConnectResult::Ready(7)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("hashed", &default),
+    UpstreamConnectResult::ClusterNotFound
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("skipping", &default),
+    UpstreamConnectResult::Ready(1000)
+  );
+  let skipping = UpstreamConnectOptions {
+    skipped_host_ids: vec![3, 4],
+    skip_canary_hosts: true,
+    host_selection_retry_count: 5,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("skipping", &skipping),
+    UpstreamConnectResult::Ready(5107)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &default),
+    UpstreamConnectResult::Ready(0)
+  );
+  let pools = UpstreamConnectOptions {
+    metadata_match: Some(b"abc".to_vec()),
+    high_priority: true,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &pools),
+    UpstreamConnectResult::Ready(1103)
+  );
+  let empty = UpstreamConnectOptions {
+    metadata_match: Some(Vec::new()),
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("pools", &empty),
+    UpstreamConnectResult::Ready(1000)
+  );
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &default),
+    UpstreamConnectResult::Ready(0)
+  );
+  let request = UpstreamConnectOptions {
+    request_metadata_match: Some(b"ab".to_vec()),
+    override_host: Some("10.0.0.1:80".to_string()),
+    override_host_strict: true,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &request),
+    UpstreamConnectResult::Ready(3121)
+  );
+  let empty_host = UpstreamConnectOptions {
+    override_host: Some(String::new()),
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &empty_host),
+    UpstreamConnectResult::Ready(10)
+  );
+  let half_close = UpstreamConnectOptions {
+    half_close: true,
+    ..Default::default()
+  };
+  assert_eq!(
+    envoy_filter.upstream_connect("override", &half_close),
+    UpstreamConnectResult::Ready(10000)
+  );
+  let host = envoy_filter.upstream_host(1).unwrap();
+  assert_eq!(host.address.as_slice(), b"10.0.0.1:80");
+  assert_eq!(host.hostname.as_slice(), b"backend.example.com");
+  assert_eq!(host.id, 77);
+  assert!(host.tls);
+  assert!(envoy_filter.upstream_host(2).is_none());
+  assert_eq!(
+    envoy_filter.upstream_local_address(1).unwrap().as_slice(),
+    b"10.0.0.2:5000"
+  );
+  assert!(envoy_filter.upstream_local_address(2).is_none());
+  assert_eq!(
+    envoy_filter.negotiated_protocol(0).unwrap().as_slice(),
+    b"h2"
+  );
+  assert_eq!(
+    envoy_filter.negotiated_protocol(1).unwrap().as_slice(),
+    b"h2"
+  );
+  assert!(envoy_filter.negotiated_protocol(2).is_none());
+
+  assert!(envoy_filter.write_to(1, b"GET", false));
+  assert!(!envoy_filter.write_to(2, b"GET", false));
+  assert!(!envoy_filter.write_to(1, b"", false));
+  assert!(envoy_filter.write_to(1, b"", true));
+  assert_eq!(
+    *NETWORK_UPSTREAM_WRITES.lock().unwrap(),
+    vec![(1, b"GET".to_vec(), false), (1, Vec::new(), true)]
+  );
+  unsafe extern "C" fn count(ctx: *mut std::ffi::c_void) {
+    unsafe { *(ctx as *mut u32) += 1 };
+  }
+  let mut released = 0u32;
+  let ctx = &mut released as *mut u32 as *mut std::ffi::c_void;
+  let pieces: Vec<_> = [&b"BO"[..], b"", b"DY"]
+    .iter()
+    .map(|p| crate::bytes_to_module_buffer(p))
+    .collect();
+  assert!(unsafe { envoy_filter.write_pieces(1, &pieces, Some(count), ctx, true) });
+  assert!(!unsafe { envoy_filter.write_pieces(2, &pieces, Some(count), ctx, false) });
+  assert_eq!(released, 1);
+  assert_eq!(
+    NETWORK_UPSTREAM_WRITES.lock().unwrap().last(),
+    Some(&(1, b"BODY".to_vec(), true))
+  );
+  assert!(unsafe { envoy_filter.write_pieces(1, &pieces, None, std::ptr::null_mut(), false) });
+  assert_eq!(released, 1);
+  assert_eq!(
+    NETWORK_UPSTREAM_WRITES.lock().unwrap().last(),
+    Some(&(1, b"BODY".to_vec(), false))
+  );
+  {
+    use abi::envoy_dynamic_module_type_network_filter_cluster_resource::{Requests, Retries};
+    let held = || CLUSTER_RESOURCES_HELD.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(envoy_filter
+      .cluster_resource_acquire("shut", Retries, true)
+      .is_none());
+    assert!(envoy_filter
+      .cluster_resource_acquire("open", Retries, false)
+      .is_none());
+    let retry = envoy_filter
+      .cluster_resource_acquire("open", Retries, true)
+      .unwrap();
+    assert_eq!(held(), 1);
+    drop(retry);
+    assert_eq!(held(), 0);
+    assert!(envoy_filter
+      .cluster_resource_acquire("shut", Requests, false)
+      .is_none());
+    let request = envoy_filter
+      .cluster_resource_acquire("open", Requests, false)
+      .unwrap();
+    assert_eq!(held(), 1);
+    drop(request);
+    assert_eq!(held(), 0);
+  }
+  assert!(envoy_filter.upstream_release(1, None));
+  assert!(!envoy_filter.upstream_release(2, None));
+  assert!(envoy_filter.upstream_close(2));
+  assert!(!envoy_filter.upstream_close(1));
+  assert!(envoy_filter.upstream_read_disable(1, true));
+  assert!(!envoy_filter.upstream_read_disable(1, false));
+  assert!(envoy_filter.upstream_is_draining(3));
+  assert!(!envoy_filter.upstream_is_draining(1));
+  assert_eq!(envoy_filter.new_retry_priority(b"abc", 4), Some(304));
+  assert_eq!(envoy_filter.new_retry_priority(b"", 4), None);
+  assert!(envoy_filter.retry_priority_on_host_attempted(304, 1));
+  assert!(!envoy_filter.retry_priority_on_host_attempted(304, 2));
+  envoy_filter.delete_retry_priority(304);
+  assert_eq!(
+    MOCK_DELETED_RETRY_PRIORITY.load(std::sync::atomic::Ordering::SeqCst),
+    304
+  );
+}
+
+#[test]
+fn test_network_filter_upstream_hooks() {
+  use abi::{
+    envoy_dynamic_module_type_network_connection_event as Event,
+    envoy_dynamic_module_type_network_filter_upstream_failure_reason as Reason,
+  };
+
+  static EVENTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+  struct TestNetworkFilterConfig;
+  impl<ENF: EnvoyNetworkFilter> NetworkFilterConfig<ENF> for TestNetworkFilterConfig {
+    fn new_network_filter(&self, _envoy: &mut ENF) -> Box<dyn NetworkFilter<ENF>> {
+      Box::new(TestNetworkFilter)
+    }
+  }
+
+  struct TestNetworkFilter;
+  impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TestNetworkFilter {
+    fn on_upstream_ready(&self, _envoy_filter: &mut ENF, connection_id: u64) {
+      EVENTS
+        .lock()
+        .unwrap()
+        .push(format!("ready {connection_id}"));
+    }
+
+    fn on_upstream_failure(
+      &self,
+      _envoy_filter: &mut ENF,
+      connection_id: u64,
+      reason: Reason,
+      transport_failure_reason: EnvoyBuffer,
+    ) {
+      EVENTS.lock().unwrap().push(format!(
+        "failure {connection_id} {reason:?} {}",
+        String::from_utf8_lossy(transport_failure_reason.as_slice())
+      ));
+    }
+
+    fn on_upstream_data(
+      &self,
+      _envoy_filter: &mut ENF,
+      connection_id: u64,
+      data: &[EnvoyBuffer],
+      end_stream: bool,
+    ) {
+      let data: Vec<u8> = data.iter().flat_map(|c| c.as_slice().to_vec()).collect();
+      EVENTS.lock().unwrap().push(format!(
+        "data {connection_id} {} {end_stream}",
+        String::from_utf8_lossy(&data)
+      ));
+    }
+
+    fn on_upstream_close(&self, _envoy_filter: &mut ENF, connection_id: u64, event: Event) {
+      EVENTS
+        .lock()
+        .unwrap()
+        .push(format!("close {connection_id} {event:?}"));
+    }
+
+    fn on_upstream_above_write_buffer_high_watermark(
+      &self,
+      _envoy_filter: &mut ENF,
+      connection_id: u64,
+    ) {
+      EVENTS
+        .lock()
+        .unwrap()
+        .push(format!("above {connection_id}"));
+    }
+
+    fn on_upstream_below_write_buffer_low_watermark(
+      &self,
+      _envoy_filter: &mut ENF,
+      connection_id: u64,
+    ) {
+      EVENTS
+        .lock()
+        .unwrap()
+        .push(format!("below {connection_id}"));
+    }
+  }
+
+  let filter_config = TestNetworkFilterConfig;
+  let filter = network::envoy_dynamic_module_on_network_filter_new_impl(
+    &mut EnvoyNetworkFilterImpl {
+      raw: std::ptr::null_mut(),
+    },
+    &filter_config,
+  );
+
+  let chunks = [b"HTTP/1.1 ".as_slice(), b"200".as_slice()].map(|c| {
+    abi::envoy_dynamic_module_type_envoy_buffer {
+      ptr: c.as_ptr() as *mut _,
+      length: c.len(),
+    }
+  });
+  unsafe {
+    network::envoy_dynamic_module_on_network_filter_upstream_ready(std::ptr::null_mut(), filter, 1);
+    network::envoy_dynamic_module_on_network_filter_upstream_above_write_buffer_high_watermark(
+      std::ptr::null_mut(),
+      filter,
+      1,
+    );
+    network::envoy_dynamic_module_on_network_filter_upstream_below_write_buffer_low_watermark(
+      std::ptr::null_mut(),
+      filter,
+      1,
+    );
+    network::envoy_dynamic_module_on_network_filter_upstream_data(
+      std::ptr::null_mut(),
+      filter,
+      1,
+      chunks.as_ptr(),
+      chunks.len(),
+      false,
+    );
+    network::envoy_dynamic_module_on_network_filter_upstream_data(
+      std::ptr::null_mut(),
+      filter,
+      1,
+      std::ptr::null(),
+      0,
+      true,
+    );
+    network::envoy_dynamic_module_on_network_filter_upstream_close(
+      std::ptr::null_mut(),
+      filter,
+      1,
+      Event::RemoteClose,
+    );
+    let transport_failure_reason = b"connect timeout";
+    network::envoy_dynamic_module_on_network_filter_upstream_failure(
+      std::ptr::null_mut(),
+      filter,
+      2,
+      Reason::Timeout,
+      abi::envoy_dynamic_module_type_envoy_buffer {
+        ptr: transport_failure_reason.as_ptr() as *mut _,
+        length: transport_failure_reason.len(),
+      },
+    );
+    envoy_dynamic_module_on_network_filter_destroy(filter);
+  }
+
+  assert_eq!(
+    *EVENTS.lock().unwrap(),
+    vec![
+      "ready 1",
+      "above 1",
+      "below 1",
+      "data 1 HTTP/1.1 200 false",
+      "data 1  true",
+      "close 1 RemoteClose",
+      "failure 2 Timeout connect timeout",
+    ]
+  );
 }
