@@ -2900,43 +2900,6 @@ envoy_dynamic_module_type_span_envoy_ptr envoy_dynamic_module_callback_http_get_
   return &span;
 }
 
-void envoy_dynamic_module_callback_http_span_set_tag(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
-    envoy_dynamic_module_type_module_buffer value) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  absl::string_view key_view(key.ptr, key.length);
-  absl::string_view value_view(value.ptr, value.length);
-  span->setTag(key_view, value_view);
-}
-
-void envoy_dynamic_module_callback_http_span_set_tag_batch(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr,
-    const envoy_dynamic_module_type_module_key_value_pair* tags, size_t tags_size) {
-  if (span_ptr == nullptr || tags_size == 0) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  span->reserveTags(tags_size);
-  for (size_t i = 0; i < tags_size; i++) {
-    span->setTag(absl::string_view(tags[i].key_ptr, tags[i].key_length),
-                 absl::string_view(tags[i].value_ptr, tags[i].value_length));
-  }
-}
-
-void envoy_dynamic_module_callback_http_span_set_operation(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr,
-    envoy_dynamic_module_type_module_buffer operation) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  absl::string_view operation_view(operation.ptr, operation.length);
-  span->setOperation(operation_view);
-}
-
 void envoy_dynamic_module_callback_http_span_log(
     envoy_dynamic_module_type_http_filter_envoy_ptr filter_envoy_ptr,
     envoy_dynamic_module_type_span_envoy_ptr span_ptr,
@@ -2951,103 +2914,6 @@ void envoy_dynamic_module_callback_http_span_log(
   if (cb != nullptr) {
     span->log(cb->dispatcher().timeSource().systemTime(), std::string(event_view));
   }
-}
-
-void envoy_dynamic_module_callback_http_span_set_sampled(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr, bool sampled) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  span->setSampled(sampled);
-}
-
-void envoy_dynamic_module_callback_http_span_disable_local_decision(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  span->disableLocalDecision();
-}
-
-// Thread-local storage for temporary strings returned by tracing functions.
-// These strings are valid until the next call to a tracing function on the same thread.
-static thread_local std::string tls_trace_string_storage;
-
-bool envoy_dynamic_module_callback_http_span_get_baggage(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
-    envoy_dynamic_module_type_envoy_buffer* result) {
-  if (span_ptr == nullptr || result == nullptr) {
-    return false;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  absl::string_view key_view(key.ptr, key.length);
-  tls_trace_string_storage = span->getBaggage(key_view);
-  if (tls_trace_string_storage.empty()) {
-    result->ptr = nullptr;
-    result->length = 0;
-    return false;
-  }
-  result->ptr = tls_trace_string_storage.data();
-  result->length = tls_trace_string_storage.size();
-  return true;
-}
-
-void envoy_dynamic_module_callback_http_span_set_baggage(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr, envoy_dynamic_module_type_module_buffer key,
-    envoy_dynamic_module_type_module_buffer value) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  absl::string_view key_view(key.ptr, key.length);
-  absl::string_view value_view(value.ptr, value.length);
-  span->setBaggage(key_view, value_view);
-}
-
-bool envoy_dynamic_module_callback_http_span_get_trace_id(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr,
-    envoy_dynamic_module_type_envoy_buffer* result) {
-  if (span_ptr == nullptr || result == nullptr) {
-    return false;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  tls_trace_string_storage = span->getTraceId();
-  if (tls_trace_string_storage.empty()) {
-    result->ptr = nullptr;
-    result->length = 0;
-    return false;
-  }
-  result->ptr = tls_trace_string_storage.data();
-  result->length = tls_trace_string_storage.size();
-  return true;
-}
-
-bool envoy_dynamic_module_callback_http_span_get_span_id(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr,
-    envoy_dynamic_module_type_envoy_buffer* result) {
-  if (span_ptr == nullptr || result == nullptr) {
-    return false;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  tls_trace_string_storage = span->getSpanId();
-  if (tls_trace_string_storage.empty()) {
-    result->ptr = nullptr;
-    result->length = 0;
-    return false;
-  }
-  result->ptr = tls_trace_string_storage.data();
-  result->length = tls_trace_string_storage.size();
-  return true;
-}
-
-bool envoy_dynamic_module_callback_http_span_is_sampled(
-    envoy_dynamic_module_type_span_envoy_ptr span_ptr) {
-  if (span_ptr == nullptr) {
-    return false;
-  }
-  return static_cast<Tracing::Span*>(span_ptr)->exportedSpan();
 }
 
 envoy_dynamic_module_type_child_span_module_ptr envoy_dynamic_module_callback_http_span_spawn_child(
@@ -3075,16 +2941,6 @@ envoy_dynamic_module_type_child_span_module_ptr envoy_dynamic_module_callback_ht
   }
   // Release ownership to the module - the module is responsible for calling finish.
   return child.release();
-}
-
-void envoy_dynamic_module_callback_http_child_span_finish(
-    envoy_dynamic_module_type_child_span_module_ptr span_ptr) {
-  if (span_ptr == nullptr) {
-    return;
-  }
-  auto* span = static_cast<Tracing::Span*>(span_ptr);
-  span->finishSpan();
-  delete span;
 }
 
 // ------------------- Cluster/Upstream Information Callbacks -------------------------

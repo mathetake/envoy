@@ -5,12 +5,17 @@
 #include <string>
 
 #include "envoy/access_log/access_log.h"
+#include "envoy/event/deferred_deletable.h"
 #include "envoy/event/schedulable_cb.h"
 #include "envoy/event/timer.h"
 #include "envoy/http/async_client.h"
 #include "envoy/network/connection.h"
 #include "envoy/network/filter.h"
+#include "envoy/tcp/conn_pool.h"
+#include "envoy/tracing/trace_driver.h"
+#include "envoy/upstream/retry.h"
 
+#include "source/common/buffer/buffer_impl.h"
 #include "source/common/common/logger.h"
 #include "source/extensions/dynamic_modules/dynamic_modules.h"
 #include "source/extensions/dynamic_modules/scheduler.h"
@@ -27,6 +32,15 @@ class DynamicModuleNetworkFilter;
 class DynamicModuleNetworkFilterTimer;
 using DynamicModuleNetworkFilterSharedPtr = std::shared_ptr<DynamicModuleNetworkFilter>;
 using DynamicModuleNetworkFilterWeakPtr = std::weak_ptr<DynamicModuleNetworkFilter>;
+
+// The transport socket options of a filter's last upstream connection with the module's options
+// and none of the connection's filter state, which the next one with the same options shares.
+struct ModuleTransportSocketOptionsCache {
+  std::string server_name;
+  std::string verify_san;
+  std::string alpn;
+  Network::TransportSocketOptionsConstSharedPtr options;
+};
 
 /**
  * A network filter that uses a dynamic module. Corresponds to a single TCP connection.
@@ -53,6 +67,7 @@ public:
   void onEvent(Network::ConnectionEvent event) override;
   void onAboveWriteBufferHighWatermark() override;
   void onBelowWriteBufferLowWatermark() override;
+  void onDrain(Network::ConnectionDrainEvent drain_event) override;
 
   /**
    * Starts calling the module's write buffer drained event after writes to the transport socket
@@ -188,6 +203,139 @@ public:
                   Http::RequestMessagePtr&& message, uint64_t timeout_milliseconds);
 
   /**
+   * Gets a connection to a host of the cluster from its TCP connection pool. See
+   * envoy_dynamic_module_callback_network_filter_upstream_connect.
+   */
+  envoy_dynamic_module_type_network_filter_upstream_connect_result
+  upstreamConnect(absl::string_view cluster_name,
+                  const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+                  uint64_t& connection_id_out,
+                  envoy_dynamic_module_type_network_filter_upstream_failure_reason& reason_out);
+
+  // Adds the non-empty pieces of `data` to `buffer`: a piece in a chunk of the read being handled
+  // moves out of it after what comes before it is drained, and the others are the module's memory,
+  // referred to until no buffer needs any of them, when `release` is called with `release_ctx`.
+  // Changes nothing and returns false if a piece in the read is not in one chunk or not after the
+  // ones before it. See envoy_dynamic_module_callback_network_filter_write_pieces.
+  bool addMoved(Buffer::Instance& buffer, const envoy_dynamic_module_type_module_buffer* data,
+                size_t count, void (*release)(void*), void* release_ctx);
+  // Calls `write` with an empty buffer to put a write together in, and returns what it returns.
+  // The buffer keeps its ring of slices for the next write, and what `write` leaves in it is
+  // drained; a write while another is under way gets a buffer of its own.
+  template <class Write> bool withWriteBuffer(Write write) {
+    if (write_buffer_lent_) {
+      Buffer::OwnedImpl buffer;
+      return write(buffer);
+    }
+    write_buffer_lent_ = true;
+    const bool written = write(write_buffer_);
+    write_buffer_lent_ = false;
+    if (write_buffer_.length() > 0) {
+      write_buffer_.drain(write_buffer_.length());
+    }
+    return written;
+  }
+  const Buffer::Instance& writeBufferForTest() const { return write_buffer_; }
+  // Takes a unit of the cluster's requests or, if not `requests`, retries. See
+  // envoy_dynamic_module_callback_network_filter_cluster_resource_acquire.
+  void* acquireClusterResource(absl::string_view cluster_name, bool requests, bool high_priority);
+  // Has the cluster's load balancer pick a host as upstreamConnect would. The address is valid
+  // until the next call.
+  bool chooseHost(absl::string_view cluster_name,
+                  const envoy_dynamic_module_type_network_filter_upstream_connect_options* options,
+                  uint64_t& host_id, absl::string_view& address);
+  static void releaseClusterResource(void* handle);
+
+  // Writes to the downstream connection, for connection ID 0, or to a ready upstream connection, as
+  // addMoved adds. Calls nothing and returns false if it cannot write.
+  bool writePieces(uint64_t connection_id, const envoy_dynamic_module_type_module_buffer* data,
+                   size_t count, void (*release)(void*), void* release_ctx, bool end_stream);
+  // Moves what was read from the downstream connection, for connection ID 0, or the data of the
+  // running envoy_dynamic_module_on_network_filter_upstream_data hook for an upstream connection,
+  // to the module without a copy. See
+  // envoy_dynamic_module_callback_network_filter_take_read_slices.
+  size_t takeReadSlices(uint64_t connection_id, envoy_dynamic_module_type_network_slice* slices_out,
+                        size_t slices_capacity);
+
+  /**
+   * Returns a ready upstream connection to the pool, with the module's state, if not null, to stay
+   * with it there. Returns false, and keeps the connection, if it is not ready or unknown, or the
+   * state cannot be attached.
+   */
+  bool upstreamRelease(uint64_t connection_id, void* state);
+
+  /**
+   * Detaches the state that the module left on a ready upstream connection. Returns null if there
+   * is none.
+   */
+  void* upstreamTakeState(uint64_t connection_id);
+
+  /**
+   * Closes a ready upstream connection or cancels a pending one. Returns false if it is unknown.
+   */
+  bool upstreamClose(uint64_t connection_id);
+
+  /**
+   * Disables or enables reading from a ready upstream connection. Returns false if the connection
+   * is not ready or unknown.
+   */
+  bool upstreamReadDisable(uint64_t connection_id, bool disable);
+  bool upstreamDraining(uint64_t connection_id) const;
+
+  /**
+   * Gets the host of a ready or pending upstream connection, its ID and whether it takes
+   * connections over TLS. Returns false if the connection is unknown.
+   */
+  bool upstreamHost(uint64_t connection_id, absl::string_view& address, absl::string_view& hostname,
+                    uint64_t& host_id, bool& tls) const;
+
+  /**
+   * Creates the retry priority that a serialized RetryPolicy.RetryPriority configures, for a
+   * request with at most max_retries retries. Returns its ID, or 0 if it cannot be created.
+   */
+  uint64_t newRetryPriority(absl::string_view config, uint32_t max_retries);
+  /**
+   * Tells a retry priority of the host of a ready or pending upstream connection. Returns false
+   * if the retry priority or the connection is unknown.
+   */
+  bool retryPriorityHostAttempted(uint64_t retry_priority_id, uint64_t connection_id);
+  void deleteRetryPriority(uint64_t retry_priority_id);
+
+  /**
+   * Gets the local address of a ready upstream connection. Returns false if the connection is not
+   * ready or unknown.
+   */
+  bool upstreamLocalAddress(uint64_t connection_id, absl::string_view& address) const;
+  // The protocol a connection negotiated, valid until the next call. The downstream connection is
+  // 0.
+  bool negotiatedProtocol(uint64_t connection_id, absl::string_view& protocol);
+
+  /**
+   * The host of a ready or pending upstream connection, or of the connection whose failure or close
+   * hook is running, if known.
+   */
+  Upstream::HostDescriptionConstSharedPtr upstreamHostForResults(uint64_t connection_id) const;
+
+  // ----------------------------- Tracing -----------------------------
+
+  /**
+   * A change that a tracer made to the trace context it was given: the header of the key is set to
+   * the value, or the headers of the key are removed.
+   */
+  struct TraceContextChange {
+    std::string key;
+    std::string value;
+    bool removed;
+  };
+
+  // The changes of the last trace context that a tracer was given. A deque keeps the addresses of
+  // the changes stable while the tracer makes more.
+  std::deque<TraceContextChange>& traceContextChanges() { return trace_context_changes_; }
+
+  // Test-only accessor for the number of upstream connections the module holds.
+  size_t upstreamConnectionCountForTest() const { return upstream_connections_.size(); }
+
+  /**
    * Store an integer socket option for the current connection and Surface it back to modules.
    */
   void storeSocketOptionInt(int64_t level, int64_t name,
@@ -253,6 +401,23 @@ public:
    */
   uint32_t workerIndex() const { return worker_index_; }
 
+  /**
+   * Whether the connection should be drained and closed now, as the HTTP connection manager's
+   * shouldDrainClose() decides.
+   */
+  bool shouldDrainClose(double ramp_factor);
+
+  /**
+   * Whether the server fails its health checks.
+   */
+  bool healthCheckFailed() const;
+
+  /**
+   * How long to wait before draining the connection proactively, or zero.
+   */
+  std::chrono::milliseconds proactiveDrainDelay(std::chrono::milliseconds grace_period,
+                                                double window_start_factor);
+
 private:
   /**
    * Initializes the in-module filter.
@@ -306,7 +471,9 @@ private:
   // The write buffer for the active on_write callback only. The connection reuses or moves it after
   // on_write, so it is restored when the call returns rather than cached.
   Buffer::Instance* current_write_buffer_ = nullptr;
-
+  // See withWriteBuffer.
+  Buffer::OwnedImpl write_buffer_;
+  bool write_buffer_lent_ = false;
   bool destroyed_ = false;
   bool write_buffer_drained_events_enabled_ = false;
   // The end of stream this filter has seen in each direction. A connection whose two directions
@@ -342,6 +509,9 @@ private:
 
   uint32_t worker_index_ = 0;
 
+  // The drain sequence the connection was told of first.
+  std::optional<Network::ConnectionDrainEvent> drain_event_;
+
   /**
    * This implementation of the AsyncClient::Callbacks is used to handle the response from the HTTP
    * callout from the parent network filter.
@@ -373,6 +543,98 @@ private:
 
   absl::flat_hash_map<uint64_t, std::unique_ptr<DynamicModuleNetworkFilter::HttpCalloutCallback>>
       http_callouts_;
+
+  /**
+   * An upstream connection the module got from a cluster's TCP connection pool, pending or ready.
+   * It is deferred-deleted, so it can outlive the filter; detach() stops it from using the filter.
+   */
+  class UpstreamConnection : public Tcp::ConnectionPool::Callbacks,
+                             public Tcp::ConnectionPool::UpstreamCallbacks,
+                             public Event::DeferredDeletable {
+  public:
+    UpstreamConnection(DynamicModuleNetworkFilter& filter, uint64_t id,
+                       Upstream::HostDescriptionConstSharedPtr host,
+                       Upstream::ResourcePriority priority)
+        : filter_(&filter), id_(id), host_(std::move(host)), priority_(priority) {}
+    ~UpstreamConnection() override { chargePoolRequest(); }
+
+    // Tcp::ConnectionPool::Callbacks
+    void onPoolFailure(ConnectionPool::PoolFailureReason reason,
+                       absl::string_view transport_failure_reason,
+                       Upstream::HostDescriptionConstSharedPtr host) override;
+    void onPoolReady(Tcp::ConnectionPool::ConnectionDataPtr&& conn_data,
+                     Upstream::HostDescriptionConstSharedPtr host) override;
+
+    // Tcp::ConnectionPool::UpstreamCallbacks
+    void onUpstreamData(Buffer::Instance& data, bool end_stream) override;
+    void onEvent(Network::ConnectionEvent event) override;
+    void onAboveWriteBufferHighWatermark() override;
+    void onBelowWriteBufferLowWatermark() override;
+
+    bool ready() const { return conn_data_ != nullptr; }
+    bool draining() const { return conn_data_ != nullptr && conn_data_->draining(); }
+    // The host the load balancer picked, and the connection once it is ready.
+    const Upstream::HostDescription* host() const { return host_.get(); }
+    const Upstream::HostDescriptionConstSharedPtr& sharedHost() const { return host_; }
+    const Network::Connection& connection() const { return conn_data_->connection(); }
+    // Cancels a pending connection or closes a ready one, without telling the module.
+    void closeQuietly();
+    // Returns a ready connection to the pool, undoing the read disables of the module.
+    void release();
+    // Attaches module state to a ready connection without state.
+    bool setState(const DynamicModuleNetworkFilterConfigSharedPtr& config, void* state);
+    // Detaches the state that the module of the config attached, or gives null.
+    void* takeState(const DynamicModuleNetworkFilterConfig& config);
+    bool readDisable(bool disable);
+    void write(Buffer::Instance& data, bool end_stream);
+
+    // Set while the pool runs inside newConnection, when the module must not be called back.
+    bool connecting_inline_ = false;
+    bool half_close_ = false;
+    std::optional<ConnectionPool::PoolFailureReason> inline_failure_;
+    Tcp::ConnectionPool::Cancellable* handle_ = nullptr;
+
+  private:
+    // The TCP pool charges the cluster's requests resource for each connection it hands out, and
+    // the module charges it for each request it sends, as the HTTP pools do. A ready connection
+    // takes the pool's charge back, and charges it again before the pool releases it: when it
+    // closes, when it returns to the pool, or when it is deleted.
+    void chargePoolRequest();
+
+    // Null once the module no longer owns the connection.
+    DynamicModuleNetworkFilter* filter_;
+    const uint64_t id_;
+    Tcp::ConnectionPool::ConnectionDataPtr conn_data_;
+    Upstream::HostDescriptionConstSharedPtr host_;
+    const Upstream::ResourcePriority priority_;
+    // The host of the cluster whose requests resource the connection took the pool's charge back
+    // from, which keeps the cluster's info.
+    Upstream::HostDescriptionConstSharedPtr uncharged_;
+    uint32_t read_disable_count_ = 0;
+  };
+
+  // Removes the upstream connection from the filter and defers its deletion, since it may be on the
+  // stack.
+  void removeUpstreamConnection(uint64_t connection_id);
+
+  // Calls an upstream hook from a later callback, since the pool can report failures and closes
+  // during a cluster update.
+  void postUpstreamHook(std::function<void(DynamicModuleNetworkFilter&)> hook);
+
+  std::deque<TraceContextChange> trace_context_changes_;
+
+  uint64_t next_upstream_connection_id_ = 1; // 0 is reserved as an invalid id.
+  std::string negotiated_protocol_;
+  Upstream::HostConstSharedPtr chosen_host_;
+  // The connection whose failure or close hook is running, and its host.
+  std::optional<std::pair<uint64_t, Upstream::HostDescriptionConstSharedPtr>> ended_upstream_;
+  // The connection whose data hook is running, and its data.
+  std::optional<std::pair<uint64_t, Buffer::Instance*>> upstream_data_;
+  absl::flat_hash_map<uint64_t, std::unique_ptr<UpstreamConnection>> upstream_connections_;
+  ModuleTransportSocketOptionsCache transport_socket_options_cache_;
+
+  uint64_t next_retry_priority_id_ = 1; // 0 is reserved as an invalid id.
+  absl::flat_hash_map<uint64_t, Upstream::RetryPrioritySharedPtr> retry_priorities_;
 
   struct StoredSocketOption {
     int64_t level;
